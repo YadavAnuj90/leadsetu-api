@@ -47,6 +47,21 @@ export class PublicContactInquiry {
 
   @Prop({ trim: true, default: '' })
   ipAddress?: string;
+
+  @Prop({ trim: true, default: '' })
+  demoDate?: string;
+
+  @Prop({ trim: true, default: '' })
+  demoSlotTime24?: string;
+
+  @Prop({ trim: true, default: '' })
+  demoSlotLabel?: string;
+
+  @Prop({ trim: true, default: '' })
+  bookingRef?: string;
+
+  @Prop({ trim: true, default: '' })
+  bookedAt?: string;
 }
 
 export const PublicContactInquirySchema =

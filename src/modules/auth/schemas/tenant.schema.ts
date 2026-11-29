@@ -626,8 +626,33 @@ export class Tenant {
       keyEncrypted?: string;
       keyMask?: string;
       autoWhatsAppWelcome?: boolean;
+      pullEnabled?: boolean;
+      pollIntervalMinutes?: number;
+      lastPullAt?: string;
+      lastPullSummary?: string;
       lastReceivedAt?: string;
       lastLeadSummary?: string;
+    };
+    googleAdsWebhook?: {
+      enabled?: boolean;
+      secretKey?: string;
+      campaignFilter?: string;
+      autoWhatsAppWelcome?: boolean;
+      lastReceivedAt?: string;
+      lastLeadSummary?: string;
+    };
+    instagramDm?: {
+      enabled?: boolean;
+      verifyToken?: string;
+      igBusinessAccountId?: string;
+      igUsername?: string;
+      accessTokenEncrypted?: string;
+      accessTokenMask?: string;
+      autoCommentToDm?: boolean;
+      commentKeywords?: string;
+      autoReplyDmText?: string;
+      lastReceivedAt?: string;
+      lastSummary?: string;
     };
     bookingScheduler?: {
       enabled?: boolean;

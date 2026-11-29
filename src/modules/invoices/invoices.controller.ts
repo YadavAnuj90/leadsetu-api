@@ -115,6 +115,20 @@ export class InvoicesController {
     return this.invoicesService.exportTallyXml(auth, query);
   }
 
+  @Get('export/einvoice-json')
+  @ApiQuery({ name: 'month', required: false, example: '2026-11' })
+  @ApiOperation({
+    summary:
+      'Export NIC E-Invoice (IRP Schema v1.1) & E-Way Bill JSON payload for active B2B/B2C tax invoices',
+  })
+  async exportEInvoiceJson(
+    @Headers('authorization') authorization: string | undefined,
+    @Query() query: { month?: string },
+  ) {
+    const auth = await this.invoicesService.verifyAuth(authorization);
+    return this.invoicesService.exportEInvoiceAndEwayJson(auth, query);
+  }
+
   @Get('compliance/gstr1')
   @ApiQuery({ name: 'month', required: false, example: '2026-11' })
   @ApiOperation({

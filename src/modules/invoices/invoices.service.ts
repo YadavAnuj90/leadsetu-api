@@ -1507,6 +1507,147 @@ export class InvoicesService {
     };
   }
 
+  async exportEInvoiceAndEwayJson(
+    auth: { userId: string; tenantId: string; email?: string },
+    query?: { month?: string },
+  ) {
+    const db = this.invoiceModel.db;
+    if (db && Types.ObjectId.isValid(auth.tenantId) && Types.ObjectId.isValid(auth.userId)) {
+      const [tenant, viewer] = await Promise.all([
+        db.collection('tenants').findOne({ _id: new Types.ObjectId(auth.tenantId) }),
+        db.collection('users').findOne({ _id: new Types.ObjectId(auth.userId) }),
+      ]);
+      const blockAgent = tenant?.blockAgentExport !== false;
+      if (blockAgent && viewer?.role === 'agent') {
+        throw new ForbiddenException(
+          'E-Invoice / E-Way JSON exports are restricted by your workspace Anti-Data-Leak Shield.',
+        );
+      }
+    }
+
+    const dataset = await this.computeGstr1Dataset(auth, query?.month);
+    const sellerGstin = dataset.seller.gstin || 'URP';
+    const sellerStcd = dataset.seller.stateCode || '09';
+    const sellerLegalName = dataset.seller.companyName || 'Leadsetu Seller';
+    const sellerAddr = dataset.seller.address || dataset.seller.state || 'India';
+
+    let ewayRequiredCount = 0;
+
+    const eInvoices = dataset.taxInvoicesDocs.map((inv) => {
+      const isInter = inv.taxType === 'igst';
+      const buyerGstin = InvoicesService.GSTIN_REGEX.test(
+        String(inv.gstin || '').trim().toUpperCase(),
+      )
+        ? String(inv.gstin).trim().toUpperCase()
+        : 'URP';
+      const posCode =
+        this.extractPosStateCode(inv.placeOfSupply) ||
+        (buyerGstin !== 'URP' ? buyerGstin.slice(0, 2) : sellerStcd);
+      const ddMMyyyy = `${inv.createdAt.slice(8, 10)}/${inv.createdAt.slice(5, 7)}/${inv.createdAt.slice(0, 4)}`;
+      const isEway = inv.grandTotal >= 50000;
+      if (isEway) ewayRequiredCount += 1;
+
+      const gstRate = Number(inv.gstRate ?? 18);
+      const itemList = (inv.items || []).map((item, idx) => {
+        const lineAmt = Number(item.amount || item.quantity * item.unitPrice || 0);
+        const cgstAmt = isInter ? 0 : Number(((lineAmt * (gstRate / 2)) / 100).toFixed(2));
+        const sgstAmt = isInter ? 0 : Number(((lineAmt * (gstRate / 2)) / 100).toFixed(2));
+        const igstAmt = isInter ? Number(((lineAmt * gstRate) / 100).toFixed(2)) : 0;
+        const totItemVal = Number((lineAmt + cgstAmt + sgstAmt + igstAmt).toFixed(2));
+        return {
+          SlNo: String(idx + 1),
+          PrdDesc: item.description,
+          IsServc: String(item.hsnSac || '').startsWith('99') ? 'Y' : 'N',
+          HsnCd: item.hsnSac || '998314',
+          Qty: Number(item.quantity || 1),
+          Unit: 'NOS',
+          UnitPrice: Number(item.unitPrice || 0),
+          TotAmt: lineAmt,
+          Discount: 0,
+          AssAmt: lineAmt,
+          GstRt: gstRate,
+          CgstAmt: cgstAmt,
+          SgstAmt: sgstAmt,
+          IgstAmt: igstAmt,
+          TotItemVal: totItemVal,
+        };
+      });
+
+      return {
+        Version: '1.1',
+        TranDtls: {
+          TaxSch: 'GST',
+          SupTyp: buyerGstin === 'URP' ? 'B2C' : 'B2B',
+          RegRev: 'N',
+          IgstOnIntra: 'N',
+        },
+        DocDtls: {
+          Typ: 'INV',
+          No: inv.invoiceNumber,
+          Dt: ddMMyyyy,
+        },
+        SellerDtls: {
+          Gstin: sellerGstin,
+          LglNm: sellerLegalName,
+          Addr1: sellerAddr,
+          Loc: sellerAddr,
+          Pin: 201309,
+          Stcd: sellerStcd,
+        },
+        BuyerDtls: {
+          Gstin: buyerGstin,
+          LglNm: inv.clientName,
+          Pos: posCode,
+          Addr1: inv.placeOfSupply || 'India',
+          Loc: inv.placeOfSupply || 'India',
+          Stcd: posCode,
+          Ph: inv.phone || undefined,
+          Em: inv.email || undefined,
+        },
+        ItemList: itemList,
+        ValDtls: {
+          AssVal: inv.taxableAmount,
+          CgstVal: inv.cgstAmount,
+          SgstVal: inv.sgstAmount,
+          IgstVal: inv.igstAmount,
+          Discount: inv.discount || 0,
+          TotInvVal: inv.grandTotal,
+        },
+        EwbDtls: isEway
+          ? {
+              EwayRequired: true,
+              TransMode: '1',
+              ThresholdRule: 'CGST Rule 138 (>= INR 50,000)',
+              StatusNote: 'Ready for Part-A/Part-B vehicle assignment on ewaybillgst.gov.in',
+            }
+          : { EwayRequired: false },
+      };
+    });
+
+    const periodTag =
+      dataset.period.month === 'all' ? 'ALL-PERIODS' : dataset.period.month;
+    const filename = `Leadsetu-EInvoice-EWay-IRPv1.1-${periodTag}.json`;
+
+    await this.auditService?.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      actorEmail: auth.email || '',
+      action: 'invoice.einvoice_json_exported',
+      entityType: 'invoice',
+      entityId: auth.tenantId,
+      entityLabel: filename,
+      summary: `Exported IRP v1.1 E-Invoice & E-Way JSON (${eInvoices.length} invoices, ${ewayRequiredCount} requiring E-Way Bill)`,
+    });
+
+    return {
+      filename,
+      month: dataset.period.month,
+      invoiceCount: eInvoices.length,
+      ewayRequiredCount,
+      eInvoices,
+    };
+  }
+
   async findOne(auth: { userId: string; tenantId: string }, id: string) {
     if (!Types.ObjectId.isValid(id)) {
       throw new NotFoundException('Invoice not found.');

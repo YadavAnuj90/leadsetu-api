@@ -244,6 +244,23 @@ export class MarketplaceSyncController {
     return this.syncService.handleTradeIndiaWebhook(webhookKey, query || {});
   }
 
+  @Post('tradeindia/pull')
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Execute TradeIndia Inquiry Pull API now (or sandbox fallback)',
+  })
+  pullTradeIndiaNow(
+    @Headers('authorization') authHeader?: string,
+    @Body()
+    body?: {
+      simulateIfNoKey?: boolean;
+      fromDate?: string;
+      toDate?: string;
+    },
+  ) {
+    return this.syncService.pullTradeIndiaNow(authHeader, body);
+  }
+
   @Post('webhooks/tradeindia/:webhookKey')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
@@ -258,6 +275,18 @@ export class MarketplaceSyncController {
       ...(query || {}),
       ...(body || {}),
     });
+  }
+
+  @Post('webhooks/google-ads/:webhookKey')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Public Google Ads Lead Form Extension webhook receiver',
+  })
+  receiveGoogleAdsWebhook(
+    @Param('webhookKey') webhookKey: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.syncService.handleGoogleAdsWebhook(webhookKey, body || {});
   }
 }
 

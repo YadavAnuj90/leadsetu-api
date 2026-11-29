@@ -2485,4 +2485,315 @@ export class LeadsService {
       lead: this.toDto(doc, maskPhones),
     };
   }
+
+  async issueExtensionToken(auth: AuthContext) {
+    const secret =
+      this.configService.get<string>('JWT_SECRET') ||
+      'leadsetu_super_secret_access_key_2026';
+
+    const [userDoc, tenantDoc] = await Promise.all([
+      Types.ObjectId.isValid(auth.userId)
+        ? this.leadModel.db
+            .collection('users')
+            .findOne(
+              { _id: new Types.ObjectId(auth.userId) },
+              { projection: { role: 1, sessionVersion: 1 } },
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+      Types.ObjectId.isValid(auth.tenantId)
+        ? this.leadModel.db
+            .collection('tenants')
+            .findOne(
+              { _id: new Types.ObjectId(auth.tenantId) },
+              { projection: { sessionVersion: 1 } },
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const token = await this.jwtService.signAsync(
+      {
+        sub: auth.userId,
+        tenantId: auth.tenantId,
+        email: auth.email,
+        role: String(userDoc?.role || 'owner'),
+        sv: Number(userDoc?.sessionVersion ?? 1),
+        tsv: Number(tenantDoc?.sessionVersion ?? 1),
+        channel: 'chrome_extension',
+      },
+      { secret, expiresIn: '30d' },
+    );
+    return {
+      token,
+      expiresInDays: 30,
+      email: auth.email,
+    };
+  }
+
+  async lookupForExtension(
+    auth: AuthContext,
+    query: { phone?: string; email?: string; name?: string },
+  ) {
+    const tenantObjectId = new Types.ObjectId(auth.tenantId);
+    const ownerScope = await resolveOwnerScopeFilter(this.leadModel.db, auth);
+    let doc = await this.findDuplicateLead(
+      tenantObjectId,
+      query.phone,
+      query.email,
+      ownerScope,
+    );
+
+    if (!doc && query.name?.trim()) {
+      const escaped = query.name
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      doc = await this.leadModel
+        .findOne({
+          tenantId: tenantObjectId,
+          ...ownerScope,
+          name: { $regex: `^${escaped}$`, $options: 'i' },
+        })
+        .sort({ updatedAt: -1 })
+        .exec();
+    }
+
+    if (!doc) {
+      return {
+        matched: false,
+        lead: null,
+        ownerName: '',
+        openDeals: [] as Array<{
+          id: string;
+          title: string;
+          stage: string;
+          value: number;
+        }>,
+        recentTasks: [] as Array<{
+          id: string;
+          title: string;
+          status: string;
+          dueDate: string;
+        }>,
+      };
+    }
+
+    const maskPhones = this.auditService
+      ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+      : false;
+
+    const [ownerRow, dealRows, taskRows, convRow] = await Promise.all([
+      this.leadModel.db
+        .collection('users')
+        .findOne({ _id: doc.ownerId }, { projection: { name: 1, email: 1 } })
+        .catch(() => null),
+      this.leadModel.db
+        .collection('deals')
+        .find({
+          tenantId: tenantObjectId,
+          $or: [
+            ...(doc.company ? [{ company: doc.company }] : []),
+            { contactName: doc.name },
+          ],
+        })
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .toArray()
+        .catch(() => []),
+      this.leadModel.db
+        .collection('tasks')
+        .find({
+          tenantId: tenantObjectId,
+          $or: [{ leadId: doc._id }, { relatedName: doc.name }],
+        })
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .toArray()
+        .catch(() => []),
+      this.leadModel.db
+        .collection('conversations')
+        .findOne(
+          {
+            tenantId: tenantObjectId,
+            linkedEntityType: 'lead',
+            linkedEntityId: doc._id.toString(),
+          },
+          { projection: { _id: 1, channel: 1 } },
+        )
+        .catch(() => null),
+    ]);
+
+    return {
+      matched: true,
+      lead: this.toDto(doc, maskPhones),
+      ownerName: String(ownerRow?.name || ownerRow?.email || ''),
+      conversationId: convRow ? String(convRow._id) : '',
+      openDeals: dealRows.map((d) => ({
+        id: String(d._id),
+        title: String(d.title || 'Deal'),
+        stage: String(d.stage || 'new'),
+        value: Number(d.value || 0),
+      })),
+      recentTasks: taskRows.map((t) => ({
+        id: String(t._id),
+        title: String(t.title || 'Follow-up'),
+        status: String(t.status || 'pending'),
+        dueDate: String(t.dueDate || ''),
+      })),
+    };
+  }
+
+  async clipFromExtension(
+    auth: AuthContext,
+    payload: {
+      name: string;
+      company?: string;
+      phone?: string;
+      email?: string;
+      city?: string;
+      gstin?: string;
+      source?: LeadSource;
+      estimatedValue?: number;
+      notes?: string;
+      sourceUrl?: string;
+      pagePlatform?: string;
+      tags?: string[];
+      createTaskTitle?: string;
+    },
+  ) {
+    if (!payload?.name?.trim()) {
+      throw new BadRequestException('Contact or buyer name is required.');
+    }
+
+    const tenantObjectId = new Types.ObjectId(auth.tenantId);
+    const ownerScope = await resolveOwnerScopeFilter(this.leadModel.db, auth);
+    const cleanPhone = payload.phone?.trim()
+      ? normalizeIndianPhone(payload.phone.trim()) || payload.phone.trim()
+      : '';
+    const cleanEmail = payload.email?.trim().toLowerCase() || '';
+    const platformLabel = (payload.pagePlatform || 'Chrome Clipper').trim();
+    const noteText = [
+      payload.notes?.trim() || '',
+      payload.sourceUrl?.trim() ? `Captured URL: ${payload.sourceUrl.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const existing = await this.findDuplicateLead(
+      tenantObjectId,
+      cleanPhone,
+      cleanEmail,
+      ownerScope,
+    );
+
+    const createTaskIfRequested = async (
+      leadId: Types.ObjectId,
+      leadName: string,
+      company: string,
+    ) => {
+      if (!payload.createTaskTitle?.trim()) return null;
+      const due = new Date(Date.now() + 24 * 3600_000).toISOString();
+      const inserted = await this.leadModel.db
+        .collection('tasks')
+        .insertOne({
+          tenantId: tenantObjectId,
+          ownerId: new Types.ObjectId(auth.userId),
+          title: payload.createTaskTitle.trim(),
+          type: 'follow_up',
+          priority: 'high',
+          status: 'pending',
+          dueDate: due,
+          leadId,
+          relatedName: company || leadName,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .catch(() => null);
+      return inserted ? String(inserted.insertedId) : null;
+    };
+
+    if (existing) {
+      if (!existing.company && payload.company?.trim()) {
+        existing.company = payload.company.trim();
+      }
+      if (!existing.email && cleanEmail) {
+        existing.email = cleanEmail;
+      }
+      if ((!existing.city || existing.city === 'India') && payload.city?.trim()) {
+        existing.city = payload.city.trim();
+      }
+      if (!existing.gstin && payload.gstin?.trim()) {
+        existing.gstin = payload.gstin.trim().toUpperCase();
+      }
+      if (
+        Number(payload.estimatedValue || 0) > 0 &&
+        Number(existing.estimatedValue || 0) === 0
+      ) {
+        existing.estimatedValue = Number(payload.estimatedValue);
+      }
+      const nextTags = new Set(existing.tags || []);
+      nextTags.add('Chrome Clipper');
+      if (platformLabel) nextTags.add(platformLabel);
+      existing.tags = Array.from(nextTags);
+
+      if (noteText) {
+        existing.notes = existing.notes
+          ? `${existing.notes}\n[${platformLabel}] ${noteText}`
+          : `[${platformLabel}] ${noteText}`;
+      }
+
+      existing.activities = [
+        {
+          id: randomBytes(6).toString('hex'),
+          type: 'note',
+          description: `Updated from Chrome Side Panel (${platformLabel})${noteText ? `: ${noteText.slice(0, 140)}` : ''}`,
+          authorName: auth.email.split('@')[0],
+          createdAt: new Date().toISOString(),
+        },
+        ...(existing.activities || []),
+      ];
+      await existing.save();
+      const taskId = await createTaskIfRequested(
+        existing._id,
+        existing.name,
+        existing.company,
+      );
+      const maskPhones = this.auditService
+        ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+        : false;
+      return {
+        action: 'updated',
+        matched: true,
+        taskId,
+        lead: this.toDto(existing, maskPhones),
+      };
+    }
+
+    const createdDto = await this.create(auth, {
+      name: payload.name.trim(),
+      company: payload.company?.trim() || '',
+      phone: cleanPhone,
+      email: cleanEmail,
+      city: payload.city?.trim() || '',
+      gstin: payload.gstin?.trim().toUpperCase() || '',
+      source: payload.source || 'manual',
+      estimatedValue: Number(payload.estimatedValue || 0),
+      tags: Array.from(
+        new Set(['Chrome Clipper', platformLabel, ...(payload.tags || [])]),
+      ),
+      notes: noteText,
+      autoAssign: true,
+    });
+    const taskId = await createTaskIfRequested(
+      new Types.ObjectId(createdDto.id),
+      createdDto.name,
+      createdDto.company,
+    );
+    return {
+      action: 'created',
+      matched: false,
+      taskId,
+      lead: createdDto,
+    };
+  }
 }

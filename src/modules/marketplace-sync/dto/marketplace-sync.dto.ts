@@ -178,7 +178,7 @@ export class UpdateLeadConnectorsDto {
   };
 
   @ApiPropertyOptional({
-    description: 'TradeIndia webhook push / CRM credentials configuration',
+    description: 'TradeIndia webhook push & scheduled API pull configuration',
   })
   tradeindiaWebhook?: {
     enabled?: boolean;
@@ -187,7 +187,19 @@ export class UpdateLeadConnectorsDto {
     profileId?: string;
     apiKey?: string;
     autoWhatsAppWelcome?: boolean;
+    pullEnabled?: boolean;
+    pollIntervalMinutes?: number;
     clearApiKey?: boolean;
+  };
+
+  @ApiPropertyOptional({
+    description: 'Google Ads Lead Form Extension webhook configuration',
+  })
+  googleAdsWebhook?: {
+    enabled?: boolean;
+    secretKey?: string;
+    campaignFilter?: string;
+    autoWhatsAppWelcome?: boolean;
   };
 
   @ApiPropertyOptional({
@@ -211,10 +223,14 @@ export class UpdateLeadConnectorsDto {
 
 export class SimulateConnectorWebhookDto {
   @ApiProperty({
-    enum: ['meta_lead_ads', 'justdial_feed', 'tradeindia_feed'],
+    enum: ['meta_lead_ads', 'justdial_feed', 'tradeindia_feed', 'google_ads_webhook'],
     example: 'meta_lead_ads',
   })
-  channel!: 'meta_lead_ads' | 'justdial_feed' | 'tradeindia_feed';
+  channel!:
+    | 'meta_lead_ads'
+    | 'justdial_feed'
+    | 'tradeindia_feed'
+    | 'google_ads_webhook';
 
   @ApiPropertyOptional({ example: 'Rohan Malhotra' })
   name?: string;

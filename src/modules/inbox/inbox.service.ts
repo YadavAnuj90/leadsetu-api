@@ -465,6 +465,8 @@ export class InboxService {
       phone: maskPhones ? maskPhoneNumber(doc.phone) : doc.phone || '',
       city: doc.city || '',
       channel: doc.channel || 'whatsapp',
+      externalSenderId: doc.externalSenderId || '',
+      igUsername: doc.igUsername || '',
       status: doc.status || 'open',
       aiScore: doc.aiScore || 85,
       estimatedValue: doc.estimatedValue || 0,
@@ -1935,7 +1937,7 @@ export class InboxService {
     const [tenant, platform] = await Promise.all([
       this.tenantModel
         .findById(auth.tenantId)
-        .select('whatsappCloud')
+        .select('whatsappCloud leadConnectors')
         .lean()
         .exec(),
       this.resolvePlatformProvider(),
@@ -1945,7 +1947,35 @@ export class InboxService {
       entitySnapshot?.phone || doc.phone,
     );
 
-    if (
+    if (doc.channel === 'instagram' && doc.externalSenderId && via !== 'wa_me') {
+      const igCfg = tenant?.leadConnectors?.instagramDm;
+      const igAccessToken =
+        decryptSecret(igCfg?.accessTokenEncrypted || '', auth.tenantId) ||
+        decryptSecret(
+          tenant?.leadConnectors?.metaLeadAds?.pageAccessTokenEncrypted || '',
+          auth.tenantId,
+        );
+      if (igAccessToken) {
+        deliveryProvider = 'instagram_graph';
+        const graphRes = await this.sendInstagramGraphMessage(
+          igCfg?.igBusinessAccountId || 'me',
+          igAccessToken,
+          { id: doc.externalSenderId },
+          renderedText ||
+            (normalizedAttachment
+              ? `Shared ${normalizedAttachment.type}: ${normalizedAttachment.url}`
+              : 'Reply from Leadsetu CRM'),
+        );
+        if (graphRes.ok) {
+          msgStatus = 'sent';
+          externalMessageId = graphRes.messageId;
+        } else {
+          msgStatus = 'failed';
+          deliveryError = graphRes.error || 'Instagram Graph API DM failed';
+        }
+      }
+    } else if (
+      doc.channel !== 'instagram' &&
       via !== 'wa_me' &&
       runtime.active &&
       runtime.phoneNumberId &&
@@ -5429,5 +5459,461 @@ export class InboxService {
       processedStatuses,
       processedCalls,
     };
+  }
+
+  private async sendInstagramGraphMessage(
+    igAccountId: string,
+    accessToken: string,
+    recipient: { id?: string; comment_id?: string },
+    text: string,
+  ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+    try {
+      const targetNode = igAccountId?.trim() || 'me';
+      const resp = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(targetNode)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            recipient,
+            message: { text },
+          }),
+        },
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        message_id?: string;
+        error?: { message?: string };
+      };
+      if (!resp.ok) {
+        return {
+          ok: false,
+          error: data?.error?.message || `Instagram HTTP ${resp.status}`,
+        };
+      }
+      return { ok: true, messageId: data.message_id };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Instagram Graph request failed',
+      };
+    }
+  }
+
+  async getInstagramConfig(auth: InboxAuthContext) {
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Workspace not found.');
+
+    let dirty = false;
+    if (!tenant.webhookKey) {
+      tenant.webhookKey = `lsw_${randomBytes(12).toString('hex')}`;
+      dirty = true;
+    }
+    const curr = tenant.leadConnectors?.instagramDm || {};
+    const verifyToken =
+      curr.verifyToken || `lsig_${randomBytes(8).toString('hex')}`;
+    if (!curr.verifyToken) {
+      tenant.leadConnectors = {
+        ...(tenant.leadConnectors || {}),
+        instagramDm: {
+          ...curr,
+          verifyToken,
+        },
+      };
+      tenant.markModified('leadConnectors');
+      dirty = true;
+    }
+    if (dirty) await tenant.save();
+
+    const ig = tenant.leadConnectors?.instagramDm || {};
+    return {
+      enabled: ig.enabled !== false,
+      webhookKey: tenant.webhookKey,
+      webhookPath: `/v1/webhooks/instagram/${tenant.webhookKey}`,
+      verifyToken: ig.verifyToken || verifyToken,
+      igBusinessAccountId: ig.igBusinessAccountId || '',
+      igUsername: ig.igUsername || '',
+      hasAccessToken: Boolean(ig.accessTokenEncrypted),
+      accessTokenMask: ig.accessTokenMask || '',
+      autoCommentToDm: ig.autoCommentToDm !== false,
+      commentKeywords:
+        ig.commentKeywords || 'price, rate, quote, dm, info, details, link, buy',
+      autoReplyDmText:
+        ig.autoReplyDmText ||
+        'Namaste! Thanks for commenting — sharing pricing & GST quotation details right here. Please share your city or requirement!',
+      lastReceivedAt: ig.lastReceivedAt || '',
+      lastSummary: ig.lastSummary || '',
+    };
+  }
+
+  async updateInstagramConfig(
+    auth: InboxAuthContext,
+    body: {
+      enabled?: boolean;
+      verifyToken?: string;
+      igBusinessAccountId?: string;
+      igUsername?: string;
+      accessToken?: string;
+      clearAccessToken?: boolean;
+      autoCommentToDm?: boolean;
+      commentKeywords?: string;
+      autoReplyDmText?: string;
+    },
+  ) {
+    if (!['owner', 'admin', 'super_admin'].includes(auth.role)) {
+      throw new ForbiddenException(
+        'Only workspace Owners or Admins can configure Instagram DM integration.',
+      );
+    }
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Workspace not found.');
+
+    const prev = { ...(tenant.leadConnectors?.instagramDm || {}) };
+    if (body.enabled !== undefined) prev.enabled = Boolean(body.enabled);
+    if (body.verifyToken !== undefined && body.verifyToken.trim()) {
+      prev.verifyToken = body.verifyToken.trim();
+    }
+    if (body.igBusinessAccountId !== undefined) {
+      prev.igBusinessAccountId = body.igBusinessAccountId.trim();
+    }
+    if (body.igUsername !== undefined) {
+      prev.igUsername = body.igUsername.trim().replace(/^@/, '');
+    }
+    if (body.autoCommentToDm !== undefined) {
+      prev.autoCommentToDm = Boolean(body.autoCommentToDm);
+    }
+    if (body.commentKeywords !== undefined) {
+      prev.commentKeywords = body.commentKeywords.trim();
+    }
+    if (body.autoReplyDmText !== undefined) {
+      prev.autoReplyDmText = body.autoReplyDmText.trim();
+    }
+    if (body.clearAccessToken) {
+      prev.accessTokenEncrypted = '';
+      prev.accessTokenMask = '';
+    } else if (body.accessToken?.trim()) {
+      const tok = body.accessToken.trim();
+      prev.accessTokenEncrypted = encryptSecret(tok, auth.tenantId);
+      prev.accessTokenMask = maskSecret(tok);
+    }
+
+    tenant.leadConnectors = {
+      ...(tenant.leadConnectors || {}),
+      instagramDm: prev,
+    };
+    tenant.markModified('leadConnectors');
+    await tenant.save();
+
+    return this.getInstagramConfig(auth);
+  }
+
+  async verifyInstagramWebhookChallenge(
+    webhookKey: string,
+    mode?: string,
+    verifyToken?: string,
+    challenge?: string,
+  ): Promise<string> {
+    const tenant = await this.tenantModel
+      .findOne({ webhookKey: String(webhookKey || '').trim() })
+      .lean();
+    if (!tenant) {
+      throw new NotFoundException('Invalid Instagram webhook key.');
+    }
+    const expected = tenant.leadConnectors?.instagramDm?.verifyToken || '';
+    if (
+      mode === 'subscribe' &&
+      verifyToken &&
+      (!expected || verifyToken.trim() === expected)
+    ) {
+      return String(challenge || 'verified');
+    }
+    throw new UnauthorizedException('Instagram webhook verify_token mismatch.');
+  }
+
+  private async upsertInstagramConversationAndLead(params: {
+    tenant: TenantDocument;
+    senderId: string;
+    senderHandle?: string;
+    senderName?: string;
+    inboundText: string;
+    autoReplyText?: string;
+    triggerType: 'dm' | 'comment_to_dm';
+    externalMessageId?: string;
+  }) {
+    const { tenant, senderId, inboundText } = params;
+    const handleClean = (params.senderHandle || '').replace(/^@/, '').trim();
+    const displayName =
+      params.senderName?.trim() ||
+      (handleClean ? `@${handleClean}` : `Instagram User ${senderId.slice(-6)}`);
+    const nowIso = new Date().toISOString();
+
+    let conv = await this.convModel
+      .findOne({
+        tenantId: tenant._id,
+        channel: 'instagram',
+        externalSenderId: senderId,
+      })
+      .exec();
+
+    let leadId = '';
+    if (!conv) {
+      const ownerDoc = await this.userModel
+        .findOne({ tenantId: tenant._id, isActive: { $ne: false } })
+        .sort({ _id: 1 })
+        .lean();
+      const leadDoc = await this.leadModel.create({
+        tenantId: tenant._id,
+        ownerId: ownerDoc?._id || tenant._id,
+        name: displayName,
+        accountKind: 'consumer',
+        city: tenant.city || '',
+        source: 'meta_ads',
+        status: 'new',
+        aiScore: 78,
+        aiLabel: 'Warm',
+        tags: [
+          'Instagram DM',
+          ...(params.triggerType === 'comment_to_dm' ? ['Comment-to-DM'] : []),
+        ],
+        notes: `${params.triggerType === 'comment_to_dm' ? 'Instagram Comment-to-DM' : 'Instagram DM'} (${handleClean ? `@${handleClean}` : senderId}): ${inboundText}`,
+        activities: [
+          {
+            id: randomBytes(6).toString('hex'),
+            type: 'created',
+            description: `Captured from Instagram ${params.triggerType === 'comment_to_dm' ? 'Comment-to-DM' : 'DM'}: "${inboundText.slice(0, 140)}"`,
+            authorName: 'Instagram Graph Webhook',
+            createdAt: nowIso,
+          },
+        ],
+      });
+      leadId = leadDoc._id.toString();
+
+      conv = await this.convModel.create({
+        tenantId: tenant._id,
+        ownerId: ownerDoc?._id,
+        contactName: displayName,
+        company: handleClean ? `@${handleClean}` : '',
+        phone: '',
+        city: tenant.city || '',
+        channel: 'instagram',
+        externalSenderId: senderId,
+        igUsername: handleClean,
+        status: 'open',
+        aiScore: 78,
+        linkedEntityType: 'lead',
+        linkedEntityId: leadId,
+        linkedEntityLabel: `${displayName} (Instagram)`,
+        messages: [],
+      });
+    } else if (conv.linkedEntityType === 'lead' && conv.linkedEntityId) {
+      leadId = conv.linkedEntityId;
+    }
+
+    const inboundMsg: ChatMessage = {
+      id: randomBytes(6).toString('hex'),
+      direction: 'inbound',
+      content: inboundText,
+      senderName: displayName,
+      status: 'delivered',
+      externalMessageId: params.externalMessageId,
+      deliveryProvider: 'instagram_graph',
+      createdAt: nowIso,
+    };
+
+    const nextMessages = [...(conv.messages || []), inboundMsg];
+    if (params.autoReplyText?.trim()) {
+      nextMessages.push({
+        id: randomBytes(6).toString('hex'),
+        direction: 'outbound',
+        content: params.autoReplyText.trim(),
+        senderName: 'Comment-to-DM Automation',
+        status: 'sent',
+        isAiDrafted: true,
+        deliveryProvider: 'instagram_graph',
+        createdAt: new Date(Date.now() + 250).toISOString(),
+      });
+    }
+
+    conv.messages = nextMessages;
+    conv.status = 'open';
+    conv.lastInboundAt = nowIso;
+    conv.unreadCount = (conv.unreadCount || 0) + 1;
+    if (handleClean && !conv.igUsername) conv.igUsername = handleClean;
+    conv.markModified('messages');
+    await conv.save();
+    this.emitRealtimeConversationUpdate(conv, 'message.inbound');
+
+    await this.refreshConversationAiOnInbound(conv, inboundText, {
+      skipAutopilotSend: Boolean(params.autoReplyText),
+    });
+
+    await this.tenantModel.updateOne(
+      { _id: tenant._id },
+      {
+        $set: {
+          'leadConnectors.instagramDm.lastReceivedAt': nowIso,
+          'leadConnectors.instagramDm.lastSummary': `${params.triggerType === 'comment_to_dm' ? 'Comment-to-DM' : 'DM'} from ${displayName}: "${inboundText.slice(0, 60)}"`,
+        },
+      },
+    );
+
+    return conv;
+  }
+
+  async handleInstagramWebhook(
+    webhookKey: string,
+    payload: Record<string, unknown>,
+  ) {
+    const tenant = await this.tenantModel
+      .findOne({ webhookKey: String(webhookKey || '').trim() })
+      .exec();
+    if (!tenant) {
+      throw new NotFoundException('Invalid Instagram webhook key.');
+    }
+    const igCfg = tenant.leadConnectors?.instagramDm;
+    if (igCfg?.enabled === false) {
+      return { ignored: true, reason: 'Instagram DM automation is paused.' };
+    }
+
+    const accessToken =
+      decryptSecret(igCfg?.accessTokenEncrypted || '', tenant._id.toString()) ||
+      decryptSecret(
+        tenant.leadConnectors?.metaLeadAds?.pageAccessTokenEncrypted || '',
+        tenant._id.toString(),
+      );
+
+    const entries = Array.isArray(payload?.entry)
+      ? (payload.entry as Array<Record<string, unknown>>)
+      : [];
+    let processedDms = 0;
+    let processedComments = 0;
+
+    for (const entry of entries) {
+      // 1) Direct Messages (`entry[].messaging[]`)
+      const messaging = Array.isArray(entry.messaging)
+        ? (entry.messaging as Array<Record<string, unknown>>)
+        : [];
+      for (const evt of messaging) {
+        const msgObj = (evt.message || {}) as Record<string, unknown>;
+        if (msgObj.is_echo) continue;
+        const sender = (evt.sender || {}) as { id?: string; username?: string };
+        const senderId = String(sender.id || '').trim();
+        const text = String(msgObj.text || '').trim();
+        if (!senderId || !text) continue;
+
+        await this.upsertInstagramConversationAndLead({
+          tenant,
+          senderId,
+          senderHandle: sender.username,
+          inboundText: text,
+          triggerType: 'dm',
+          externalMessageId: String(msgObj.mid || ''),
+        });
+        processedDms += 1;
+      }
+
+      // 2) Comment-to-DM Automation (`entry[].changes[]` where field === 'comments')
+      const changes = Array.isArray(entry.changes)
+        ? (entry.changes as Array<Record<string, unknown>>)
+        : [];
+      for (const ch of changes) {
+        if (ch.field !== 'comments' || igCfg?.autoCommentToDm === false) continue;
+        const val = (ch.value || {}) as Record<string, unknown>;
+        const commentId = String(val.id || '').trim();
+        const commentText = String(val.text || '').trim();
+        const from = (val.from || {}) as { id?: string; username?: string };
+        const senderId = String(from.id || commentId || '').trim();
+        if (!commentText || !senderId) continue;
+
+        const keywords = String(
+          igCfg?.commentKeywords || 'price, rate, quote, dm, info, details, link, buy',
+        )
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        const lowerComment = commentText.toLowerCase();
+        const matchedKeyword =
+          keywords.length === 0 ||
+          keywords.some((kw) => lowerComment.includes(kw));
+        if (!matchedKeyword) continue;
+
+        const replyDm =
+          igCfg?.autoReplyDmText?.trim() ||
+          'Namaste! Thanks for commenting — sharing pricing & details right here!';
+
+        if (accessToken && commentId) {
+          void this.sendInstagramGraphMessage(
+            igCfg?.igBusinessAccountId || 'me',
+            accessToken,
+            { comment_id: commentId },
+            replyDm,
+          ).catch(() => {});
+        }
+
+        await this.upsertInstagramConversationAndLead({
+          tenant,
+          senderId,
+          senderHandle: from.username,
+          inboundText: `[Reel/Post Comment] ${commentText}`,
+          autoReplyText: replyDm,
+          triggerType: 'comment_to_dm',
+          externalMessageId: commentId,
+        });
+        processedComments += 1;
+      }
+    }
+
+    return {
+      received: true,
+      processedDms,
+      processedComments,
+    };
+  }
+
+  async simulateInstagramEvent(
+    auth: InboxAuthContext,
+    body?: {
+      type?: 'dm' | 'comment';
+      senderName?: string;
+      handle?: string;
+      message?: string;
+    },
+  ) {
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Workspace not found.');
+
+    const eventType = body?.type === 'comment' ? 'comment_to_dm' : 'dm';
+    const suffix = String(Date.now()).slice(-4);
+    const handle = (body?.handle || `buyer_ind_${suffix}`).replace(/^@/, '');
+    const text =
+      body?.message?.trim() ||
+      (eventType === 'comment_to_dm'
+        ? '[Reel/Post Comment] Please send price & dealer catalog link!'
+        : 'Hi! Saw your Instagram reel — need bulk quote & delivery time for 50 units.');
+
+    const igCfg = tenant.leadConnectors?.instagramDm;
+    const autoReplyText =
+      eventType === 'comment_to_dm'
+        ? igCfg?.autoReplyDmText?.trim() ||
+          'Namaste! Thanks for commenting — sharing pricing & GST quotation details right here!'
+        : undefined;
+
+    const conv = await this.upsertInstagramConversationAndLead({
+      tenant,
+      senderId: `IGSID_${suffix}`,
+      senderHandle: handle,
+      senderName: body?.senderName?.trim() || `Instagram Buyer (@${handle})`,
+      inboundText: text,
+      autoReplyText,
+      triggerType: eventType,
+    });
+
+    const refreshed = await this.convModel.findById(conv._id).exec();
+    const maskPhones = this.auditService
+      ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+      : false;
+    return this.toDto(refreshed || conv, maskPhones);
   }
 }

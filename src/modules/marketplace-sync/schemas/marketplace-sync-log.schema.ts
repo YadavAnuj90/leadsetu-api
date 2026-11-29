@@ -7,7 +7,9 @@ export type MarketplaceChannel =
   | 'indiamart_pull'
   | 'justdial_feed'
   | 'tradeindia_feed'
+  | 'tradeindia_pull'
   | 'meta_lead_ads'
+  | 'google_ads_webhook'
   | 'booking_widget'
   | 'sandbox_sim';
 
@@ -22,7 +24,9 @@ export class MarketplaceSyncLog {
       'indiamart_pull',
       'justdial_feed',
       'tradeindia_feed',
+      'tradeindia_pull',
       'meta_lead_ads',
+      'google_ads_webhook',
       'booking_widget',
       'sandbox_sim',
     ],

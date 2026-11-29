@@ -1,5 +1,5 @@
-import { Body, Controller, Post, Req } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
+import { ApiBody, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { SuperAdminService } from './super-admin.service';
 
@@ -51,5 +51,36 @@ export class PublicContactController {
         ? fwd.split(',')[0].trim()
         : req.ip || req.socket?.remoteAddress || '';
     return this.superAdminService.submitPublicContactInquiry(body, ip);
+  }
+
+  @Get('slots')
+  @ApiOperation({
+    summary: 'Get available IST walkthrough booking slots for /company/contact scheduler',
+  })
+  @ApiQuery({ name: 'date', required: false, example: '2026-12-01' })
+  async getAvailableDemoSlots(@Query('date') date?: string) {
+    return this.superAdminService.getPublicContactDemoSlots(date);
+  }
+
+  @Post('inquiries/:inquiryId/book-slot')
+  @ApiOperation({
+    summary: 'Auto-book a live walkthrough calendar slot for an inquiry and issue .ics invite',
+  })
+  @ApiParam({ name: 'inquiryId', description: 'PublicContactInquiry MongoDB ObjectId' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['dateYmd', 'time24'],
+      properties: {
+        dateYmd: { type: 'string', example: '2026-12-01' },
+        time24: { type: 'string', example: '11:30' },
+      },
+    },
+  })
+  async bookDemoSlot(
+    @Param('inquiryId') inquiryId: string,
+    @Body() body: { dateYmd: string; time24: string },
+  ) {
+    return this.superAdminService.bookPublicContactDemoSlot(inquiryId, body);
   }
 }

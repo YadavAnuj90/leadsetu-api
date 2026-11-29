@@ -31,7 +31,7 @@ export interface ChatMessage {
   templateName?: string;
   via?: 'inbox' | 'wa_me';
   externalMessageId?: string;
-  deliveryProvider?: 'meta_cloud' | 'crm_local' | 'wa_me';
+  deliveryProvider?: 'meta_cloud' | 'instagram_graph' | 'crm_local' | 'wa_me';
   deliveryError?: string;
   metaTemplateName?: string;
   campaignId?: string;
@@ -64,9 +64,15 @@ export class ConversationThread {
 
   @Prop({
     default: 'whatsapp',
-    enum: ['whatsapp', 'indiamart', 'email'],
+    enum: ['whatsapp', 'instagram', 'indiamart', 'email'],
   })
-  channel!: 'whatsapp' | 'indiamart' | 'email';
+  channel!: 'whatsapp' | 'instagram' | 'indiamart' | 'email';
+
+  @Prop({ trim: true, default: '', index: true })
+  externalSenderId?: string;
+
+  @Prop({ trim: true, default: '' })
+  igUsername?: string;
 
   @Prop({
     default: 'open',

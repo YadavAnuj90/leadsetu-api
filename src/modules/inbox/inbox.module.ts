@@ -69,6 +69,7 @@ import {
   AiKnowledgeEntrySchema,
 } from './schemas/ai-knowledge-entry.schema';
 import { WhatsAppWebhookController } from './webhooks/whatsapp.controller';
+import { InstagramWebhookController } from './webhooks/instagram.controller';
 
 export {
   ChatAttachment,
@@ -397,7 +398,7 @@ export class InboxController {
   @ApiQuery({
     name: 'channel',
     required: false,
-    enum: ['all', 'whatsapp', 'indiamart', 'email'],
+    enum: ['all', 'whatsapp', 'instagram', 'indiamart', 'email'],
     description: 'Filter threads by channel',
   })
   @ApiQuery({
@@ -426,6 +427,59 @@ export class InboxController {
   ) {
     const auth = await this.inboxService.verifyAuth(authorization);
     return this.inboxService.getWhatsAppConfig(auth);
+  }
+
+  @Get('instagram-config')
+  @ApiOperation({
+    summary: 'Get Instagram DM & Comment-to-DM webhook/automation configuration',
+  })
+  async getInstagramConfig(
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const auth = await this.inboxService.verifyAuth(authorization);
+    return this.inboxService.getInstagramConfig(auth);
+  }
+
+  @Patch('instagram-config')
+  @ApiOperation({
+    summary: 'Update Instagram DM Graph API credentials & Comment-to-DM keywords',
+  })
+  async updateInstagramConfig(
+    @Headers('authorization') authorization: string | undefined,
+    @Body()
+    body: {
+      enabled?: boolean;
+      verifyToken?: string;
+      igBusinessAccountId?: string;
+      igUsername?: string;
+      accessToken?: string;
+      clearAccessToken?: boolean;
+      autoCommentToDm?: boolean;
+      commentKeywords?: string;
+      autoReplyDmText?: string;
+    },
+  ) {
+    const auth = await this.inboxService.verifyAuth(authorization);
+    return this.inboxService.updateInstagramConfig(auth, body);
+  }
+
+  @Post('instagram-config/simulate')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Simulate inbound Instagram DM or Reel Comment-to-DM automation in /inbox',
+  })
+  async simulateInstagramEvent(
+    @Headers('authorization') authorization: string | undefined,
+    @Body()
+    body?: {
+      type?: 'dm' | 'comment';
+      senderName?: string;
+      handle?: string;
+      message?: string;
+    },
+  ) {
+    const auth = await this.inboxService.verifyAuth(authorization);
+    return this.inboxService.simulateInstagramEvent(auth, body);
   }
 
   @Get('ai-agent/config')
@@ -959,7 +1013,7 @@ export class InboxController {
       }),
     }),
   ],
-  controllers: [InboxController, WhatsAppWebhookController],
+  controllers: [InboxController, WhatsAppWebhookController, InstagramWebhookController],
   providers: [InboxService, MetaWhatsAppService, InboxGateway],
   exports: [InboxService, MetaWhatsAppService, InboxGateway],
 })

@@ -282,6 +282,60 @@ export class LeadsController {
     });
   }
 
+  @Post('extension-token')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Issue a 30-day JWT Bearer token for the Leadsetu Chrome Extension Side Panel',
+  })
+  async issueExtensionToken(
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const auth = await this.leadsService.verifyAuth(authorization);
+    return this.leadsService.issueExtensionToken(auth);
+  }
+
+  @Get('lookup')
+  @ApiOperation({
+    summary: 'Lookup an existing CRM Lead, Deal & Tasks by phone, email, or name (Chrome Extension)',
+  })
+  async lookup(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('phone') phone?: string,
+    @Query('email') email?: string,
+    @Query('name') name?: string,
+  ) {
+    const auth = await this.leadsService.verifyAuth(authorization);
+    return this.leadsService.lookupForExtension(auth, { phone, email, name });
+  }
+
+  @Post('clip')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: '1-click create or enrich Lead (+ optional Follow-up Task) from Chrome Extension Side Panel',
+  })
+  async clipFromExtension(
+    @Headers('authorization') authorization: string | undefined,
+    @Body()
+    body: {
+      name: string;
+      company?: string;
+      phone?: string;
+      email?: string;
+      city?: string;
+      gstin?: string;
+      source?: LeadSource;
+      estimatedValue?: number;
+      notes?: string;
+      sourceUrl?: string;
+      pagePlatform?: string;
+      tags?: string[];
+      createTaskTitle?: string;
+    },
+  ) {
+    const auth = await this.leadsService.verifyAuth(authorization);
+    return this.leadsService.clipFromExtension(auth, body);
+  }
+
   @Get('duplicates')
   @ApiOperation({
     summary: 'Detect duplicate lead clusters matching normalized phone (+91) or email',

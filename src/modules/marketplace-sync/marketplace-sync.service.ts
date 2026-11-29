@@ -173,6 +173,52 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         ).catch(() => {});
       }
 
+      // Scheduled TradeIndia Inquiry API polling
+      const tiEnabledTenants = await this.tenantModel
+        .find({
+          'leadConnectors.tradeindiaWebhook.pullEnabled': true,
+          'leadConnectors.tradeindiaWebhook.keyEncrypted': { $ne: '' },
+          'leadConnectors.tradeindiaWebhook.apiUserId': { $ne: '' },
+          'leadConnectors.tradeindiaWebhook.profileId': { $ne: '' },
+        })
+        .select('_id leadConnectors.tradeindiaWebhook')
+        .lean();
+
+      for (const tiTenant of tiEnabledTenants) {
+        const tiCfg = tiTenant.leadConnectors?.tradeindiaWebhook;
+        if (
+          !tiCfg?.pullEnabled ||
+          !tiCfg.keyEncrypted ||
+          !tiCfg.apiUserId ||
+          !tiCfg.profileId
+        ) {
+          continue;
+        }
+        const tiIntervalMs =
+          Math.max(5, Number(tiCfg.pollIntervalMinutes || 15)) * 60_000;
+        const tiLastMs = tiCfg.lastPullAt
+          ? new Date(tiCfg.lastPullAt).getTime()
+          : 0;
+        if (tiLastMs && nowMs - tiLastMs < tiIntervalMs) continue;
+
+        const tiOwner = await this.userModel
+          .findOne({ tenantId: tiTenant._id, isActive: { $ne: false } })
+          .select('_id email name role')
+          .lean();
+        if (!tiOwner) continue;
+
+        await this.executeTradeIndiaPullForTenant(
+          {
+            userId: String(tiOwner._id),
+            tenantId: String(tiTenant._id),
+            email: String(tiOwner.email || 'scheduler@leadsetu.in'),
+            name: String(tiOwner.name || 'TradeIndia Auto-Pull'),
+            role: String(tiOwner.role || 'owner'),
+          },
+          {},
+        ).catch(() => {});
+      }
+
       await this.bookingSchedulerService
         ?.processDueOneHourReminders()
         .catch(() => {});
@@ -498,8 +544,11 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
 
   private mapChannelToLeadSource(channel: MarketplaceChannel): LeadSource {
     if (channel === 'meta_lead_ads') return 'meta_ads';
+    if (channel === 'google_ads_webhook') return 'google_ads';
     if (channel === 'justdial_feed') return 'justdial';
-    if (channel === 'tradeindia_feed') return 'tradeindia';
+    if (channel === 'tradeindia_feed' || channel === 'tradeindia_pull') {
+      return 'tradeindia';
+    }
     if (channel === 'booking_widget') return 'website';
     return 'indiamart';
   }
@@ -687,11 +736,15 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       const tags: string[] = [
         params.channel === 'meta_lead_ads'
           ? 'Meta Lead Ads'
-          : params.channel === 'justdial_feed'
-            ? 'Justdial Webhook'
-            : params.channel === 'tradeindia_feed'
-              ? 'TradeIndia Webhook'
-              : 'IndiaMART Pull',
+          : params.channel === 'google_ads_webhook'
+            ? 'Google Ads Lead Form'
+            : params.channel === 'justdial_feed'
+              ? 'Justdial Webhook'
+              : params.channel === 'tradeindia_feed'
+                ? 'TradeIndia Webhook'
+                : params.channel === 'tradeindia_pull'
+                  ? 'TradeIndia Scheduled Pull'
+                  : 'IndiaMART Pull',
       ];
       if (matchedZone) tags.push(`Zone: ${matchedZone}`);
       if (matchedCatalogProduct?.sku) tags.push(`SKU: ${matchedCatalogProduct.sku}`);
@@ -888,6 +941,28 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
           $set: {
             'leadConnectors.tradeindiaWebhook.lastReceivedAt': syncedAt,
             'leadConnectors.tradeindiaWebhook.lastLeadSummary': summaryText,
+          },
+        },
+      );
+    } else if (params.channel === 'tradeindia_pull') {
+      await this.tenantModel.updateOne(
+        { _id: tenantOid },
+        {
+          $set: {
+            'leadConnectors.tradeindiaWebhook.lastPullAt': syncedAt,
+            'leadConnectors.tradeindiaWebhook.lastPullSummary': summaryText,
+            'leadConnectors.tradeindiaWebhook.lastReceivedAt': syncedAt,
+            'leadConnectors.tradeindiaWebhook.lastLeadSummary': summaryText,
+          },
+        },
+      );
+    } else if (params.channel === 'google_ads_webhook') {
+      await this.tenantModel.updateOne(
+        { _id: tenantOid },
+        {
+          $set: {
+            'leadConnectors.googleAdsWebhook.lastReceivedAt': syncedAt,
+            'leadConnectors.googleAdsWebhook.lastLeadSummary': summaryText,
           },
         },
       );
@@ -1445,8 +1520,24 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       keyEncrypted: curr.tradeindiaWebhook?.keyEncrypted || '',
       keyMask: curr.tradeindiaWebhook?.keyMask || '',
       autoWhatsAppWelcome: curr.tradeindiaWebhook?.autoWhatsAppWelcome !== false,
+      pullEnabled: curr.tradeindiaWebhook?.pullEnabled ?? false,
+      pollIntervalMinutes: Number(
+        curr.tradeindiaWebhook?.pollIntervalMinutes || 15,
+      ),
+      lastPullAt: curr.tradeindiaWebhook?.lastPullAt || '',
+      lastPullSummary: curr.tradeindiaWebhook?.lastPullSummary || '',
       lastReceivedAt: curr.tradeindiaWebhook?.lastReceivedAt || '',
       lastLeadSummary: curr.tradeindiaWebhook?.lastLeadSummary || '',
+    };
+    const nextGoogleAds = {
+      enabled: curr.googleAdsWebhook?.enabled ?? true,
+      secretKey:
+        curr.googleAdsWebhook?.secretKey ||
+        `lsgads_${randomBytes(6).toString('hex')}`,
+      campaignFilter: curr.googleAdsWebhook?.campaignFilter || '',
+      autoWhatsAppWelcome: curr.googleAdsWebhook?.autoWhatsAppWelcome !== false,
+      lastReceivedAt: curr.googleAdsWebhook?.lastReceivedAt || '',
+      lastLeadSummary: curr.googleAdsWebhook?.lastLeadSummary || '',
     };
     const defaultBooking = buildDefaultBookingScheduler(
       tenant.companyName || tenant.name,
@@ -1462,12 +1553,14 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
 
     if (
       !curr.metaLeadAds?.verifyToken ||
-      !curr.bookingScheduler?.slug
+      !curr.bookingScheduler?.slug ||
+      !curr.googleAdsWebhook?.secretKey
     ) {
       tenant.leadConnectors = {
         metaLeadAds: nextMeta,
         justdialWebhook: nextJd,
         tradeindiaWebhook: nextTi,
+        googleAdsWebhook: nextGoogleAds,
         bookingScheduler: nextBooking,
       };
       tenant.markModified('leadConnectors');
@@ -1485,6 +1578,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         metaLeadAds: nextMeta,
         justdialWebhook: nextJd,
         tradeindiaWebhook: nextTi,
+        googleAdsWebhook: nextGoogleAds,
         bookingScheduler: nextBooking,
       },
     };
@@ -1507,6 +1601,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         metaLeadAdsWebhookPath: `/v1/marketplace-sync/webhooks/meta-lead-ads/${webhookKey}`,
         justdialWebhookPath: `/v1/marketplace-sync/webhooks/justdial/${webhookKey}`,
         tradeindiaWebhookPath: `/v1/marketplace-sync/webhooks/tradeindia/${webhookKey}`,
+        googleAdsWebhookPath: `/v1/marketplace-sync/webhooks/google-ads/${webhookKey}`,
         bookingPublicPath: `/book/${connectors.bookingScheduler.slug}`,
       },
       metaLeadAds: {
@@ -1552,8 +1647,23 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         apiKeyMask: connectors.tradeindiaWebhook.keyMask || '',
         autoWhatsAppWelcome:
           connectors.tradeindiaWebhook.autoWhatsAppWelcome !== false,
+        pullEnabled: Boolean(connectors.tradeindiaWebhook.pullEnabled),
+        pollIntervalMinutes: Number(
+          connectors.tradeindiaWebhook.pollIntervalMinutes || 15,
+        ),
+        lastPullAt: connectors.tradeindiaWebhook.lastPullAt || '',
+        lastPullSummary: connectors.tradeindiaWebhook.lastPullSummary || '',
         lastReceivedAt: connectors.tradeindiaWebhook.lastReceivedAt || '',
         lastLeadSummary: connectors.tradeindiaWebhook.lastLeadSummary || '',
+      },
+      googleAdsWebhook: {
+        enabled: connectors.googleAdsWebhook.enabled !== false,
+        secretKey: connectors.googleAdsWebhook.secretKey || '',
+        campaignFilter: connectors.googleAdsWebhook.campaignFilter || '',
+        autoWhatsAppWelcome:
+          connectors.googleAdsWebhook.autoWhatsAppWelcome !== false,
+        lastReceivedAt: connectors.googleAdsWebhook.lastReceivedAt || '',
+        lastLeadSummary: connectors.googleAdsWebhook.lastLeadSummary || '',
       },
       bookingScheduler: connectors.bookingScheduler,
       recentBookings: bookings,
@@ -1644,6 +1754,15 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       if (ti.autoWhatsAppWelcome !== undefined) {
         nextTi.autoWhatsAppWelcome = Boolean(ti.autoWhatsAppWelcome);
       }
+      if (ti.pullEnabled !== undefined) {
+        nextTi.pullEnabled = Boolean(ti.pullEnabled);
+      }
+      if (ti.pollIntervalMinutes !== undefined) {
+        nextTi.pollIntervalMinutes = Math.max(
+          5,
+          Math.min(60, Number(ti.pollIntervalMinutes) || 15),
+        );
+      }
       if (ti.clearApiKey) {
         nextTi.keyEncrypted = '';
         nextTi.keyMask = '';
@@ -1651,6 +1770,21 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         const k = ti.apiKey.trim();
         nextTi.keyEncrypted = encryptSecret(k, auth.tenantId);
         nextTi.keyMask = maskSecret(k);
+      }
+    }
+
+    const nextGoogleAds = { ...connectors.googleAdsWebhook };
+    if (dto.googleAdsWebhook) {
+      const g = dto.googleAdsWebhook;
+      if (g.enabled !== undefined) nextGoogleAds.enabled = Boolean(g.enabled);
+      if (g.secretKey !== undefined && g.secretKey.trim()) {
+        nextGoogleAds.secretKey = g.secretKey.trim();
+      }
+      if (g.campaignFilter !== undefined) {
+        nextGoogleAds.campaignFilter = g.campaignFilter.trim();
+      }
+      if (g.autoWhatsAppWelcome !== undefined) {
+        nextGoogleAds.autoWhatsAppWelcome = Boolean(g.autoWhatsAppWelcome);
       }
     }
 
@@ -1718,6 +1852,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       metaLeadAds: nextMeta,
       justdialWebhook: nextJd,
       tradeindiaWebhook: nextTi,
+      googleAdsWebhook: nextGoogleAds,
       bookingScheduler: nextBooking,
     };
     tenant.markModified('leadConnectors');
@@ -2099,6 +2234,293 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async pullTradeIndiaNow(
+    authHeader: string | undefined,
+    dto?: { simulateIfNoKey?: boolean; fromDate?: string; toDate?: string },
+  ) {
+    const auth = await this.verifyAuth(authHeader);
+    return this.executeTradeIndiaPullForTenant(auth, dto || {});
+  }
+
+  private async executeTradeIndiaPullForTenant(
+    auth: {
+      userId: string;
+      tenantId: string;
+      email: string;
+      name: string;
+      role: string;
+    },
+    dto: { simulateIfNoKey?: boolean; fromDate?: string; toDate?: string },
+  ) {
+    const { tenant, connectors } = await this.ensureTenantConnectorsHydrated(
+      auth.tenantId,
+    );
+    const ti = connectors.tradeindiaWebhook;
+    const rawKey = ti.keyEncrypted
+      ? decryptSecret(ti.keyEncrypted, auth.tenantId)
+      : '';
+
+    if (!ti.apiUserId || !ti.profileId || !rawKey) {
+      if (dto.simulateIfNoKey) {
+        const suffix = String(Date.now()).slice(-4);
+        return this.ingestRecords({
+          auth,
+          tenant,
+          channel: 'tradeindia_pull',
+          mode: 'sandbox',
+          autoWelcome: ti.autoWhatsAppWelcome !== false,
+          records: [
+            {
+              externalQueryId: `TIPULL-${Date.now()}`,
+              name: 'Harpreet Singh Gill',
+              company: 'Gill Electro Equipments Pvt Ltd',
+              phone: `+91 98140 6${suffix}`,
+              email: `procurement${suffix}@gillelectro.in`,
+              city: tenant.city || 'Ludhiana',
+              product: '3-Phase Copper Wound Distribution Panel 250 KVA',
+              message:
+                'Scheduled TradeIndia API Pull: Require factory rate & delivery lead time for Punjab industrial unit.',
+              estimatedValue: 320000,
+            },
+          ],
+        });
+      }
+      throw new BadRequestException(
+        'TradeIndia User ID, Profile ID, and API Key are required to run TradeIndia API Pull.',
+      );
+    }
+
+    const toIsoDate = (d: Date) => d.toISOString().slice(0, 10);
+    const toDate = dto.toDate?.trim() || toIsoDate(new Date());
+    const fromDate =
+      dto.fromDate?.trim() || toIsoDate(new Date(Date.now() - 24 * 3600_000));
+
+    const url = `https://www.tradeindia.com/utils/my_inquiry.html?userid=${encodeURIComponent(
+      ti.apiUserId,
+    )}&profile_id=${encodeURIComponent(ti.profileId)}&key=${encodeURIComponent(
+      rawKey,
+    )}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(
+      toDate,
+    )}`;
+
+    const startedMs = Date.now();
+    try {
+      const resp = await fetch(url, { method: 'GET' });
+      const text = await resp.text();
+      if (!resp.ok) {
+        throw new Error(`TradeIndia API HTTP ${resp.status}: ${text.slice(0, 180)}`);
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error(
+          `TradeIndia API returned non-JSON response: ${text.slice(0, 180)}`,
+        );
+      }
+
+      const rawList: Array<Record<string, unknown>> = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray((parsed as Record<string, unknown>)?.inquiry_list)
+          ? ((parsed as Record<string, unknown>).inquiry_list as Array<
+              Record<string, unknown>
+            >)
+          : Array.isArray((parsed as Record<string, unknown>)?.data)
+            ? ((parsed as Record<string, unknown>).data as Array<
+                Record<string, unknown>
+              >)
+            : parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).sender_mobile
+              ? [parsed as Record<string, unknown>]
+              : [];
+
+      const records: MarketplaceRawLeadItemDto[] = rawList.map((item, idx) => ({
+        externalQueryId: String(
+          item.rfi_id ?? item.generated_id ?? item.inquiry_id ?? `TIPULL-${Date.now()}-${idx}`,
+        ).trim(),
+        name: String(
+          item.sender_name ?? item.name ?? item.contact_person ?? 'TradeIndia Buyer',
+        ).trim(),
+        company: String(item.sender_co ?? item.company ?? '').trim(),
+        phone: String(
+          item.sender_mobile ?? item.mobile ?? item.phone ?? '',
+        ).trim(),
+        email: String(item.sender_email ?? item.email ?? '').trim(),
+        city: String(item.sender_city ?? item.city ?? tenant.city ?? '').trim(),
+        product: String(
+          item.product_name ?? item.subject ?? 'TradeIndia B2B Inquiry',
+        ).trim(),
+        message: String(
+          item.message ?? item.description ?? 'Pulled via TradeIndia Inquiry API',
+        ).trim(),
+      }));
+
+      return this.ingestRecords({
+        auth,
+        tenant,
+        channel: 'tradeindia_pull',
+        mode: 'live_api',
+        autoWelcome: ti.autoWhatsAppWelcome !== false,
+        records,
+      });
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'TradeIndia Pull API error';
+      await this.logModel.create({
+        tenantId: tenant._id,
+        channel: 'tradeindia_pull',
+        mode: 'live_api',
+        fetchedCount: 0,
+        createdCount: 0,
+        deduplicatedCount: 0,
+        skippedCount: 0,
+        whatsAppDispatchedCount: 0,
+        durationMs: Math.max(1, Date.now() - startedMs),
+        status: 'error',
+        errorMessage,
+        sampleLeads: [],
+        syncedAt: new Date().toISOString(),
+      });
+      throw new BadRequestException(errorMessage);
+    }
+  }
+
+  async handleGoogleAdsWebhook(
+    webhookKey: string,
+    payload: Record<string, unknown>,
+  ) {
+    const { tenant, ownerAuth } = await this.resolveTenantWebhookOwner(webhookKey);
+    const cfg = tenant.leadConnectors?.googleAdsWebhook;
+    if (cfg?.enabled === false) {
+      return {
+        ignored: true,
+        reason: 'Google Ads Lead Form connector paused by workspace.',
+      };
+    }
+
+    const expectedKey = String(cfg?.secretKey || '').trim();
+    const incomingKey = String(
+      payload?.google_key ?? payload?.key ?? payload?.secretKey ?? '',
+    ).trim();
+    if (expectedKey && incomingKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid Google Ads google_key.');
+    }
+
+    const campaignId = String(
+      payload?.campaign_id ?? payload?.campaignName ?? payload?.campaign_name ?? '',
+    ).trim();
+    if (cfg?.campaignFilter?.trim()) {
+      const filters = cfg.campaignFilter
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      const cmpLower = campaignId.toLowerCase();
+      if (
+        filters.length > 0 &&
+        cmpLower &&
+        !filters.some((f) => cmpLower.includes(f))
+      ) {
+        return {
+          ignored: true,
+          reason: `Campaign "${campaignId}" does not match configured filter.`,
+        };
+      }
+    }
+
+    const colMap = new Map<string, string>();
+    const customAnswers: string[] = [];
+    const cols = Array.isArray(payload?.user_column_data)
+      ? (payload.user_column_data as Array<Record<string, unknown>>)
+      : [];
+
+    for (const c of cols) {
+      const colId = String(c?.column_id || '').toUpperCase().trim();
+      const colName = String(c?.column_name || '').trim();
+      const val = String(c?.string_value ?? '').trim();
+      if (!val) continue;
+      if (colId) colMap.set(colId, val);
+      if (
+        colId &&
+        ![
+          'FULL_NAME',
+          'FIRST_NAME',
+          'LAST_NAME',
+          'PHONE_NUMBER',
+          'EMAIL',
+          'COMPANY_NAME',
+          'CITY',
+          'POSTAL_CODE',
+          'REGION',
+        ].includes(colId)
+      ) {
+        customAnswers.push(`${colName || colId}: ${val}`);
+      }
+    }
+
+    const fullName =
+      colMap.get('FULL_NAME') ||
+      [colMap.get('FIRST_NAME') || '', colMap.get('LAST_NAME') || '']
+        .filter(Boolean)
+        .join(' ') ||
+      String(payload?.name ?? payload?.full_name ?? '').trim();
+    const phone =
+      colMap.get('PHONE_NUMBER') ||
+      String(payload?.phone ?? payload?.phone_number ?? '').trim();
+    const email =
+      colMap.get('EMAIL') || String(payload?.email ?? '').trim();
+    const company =
+      colMap.get('COMPANY_NAME') || String(payload?.company ?? '').trim();
+    const city =
+      colMap.get('CITY') ||
+      colMap.get('REGION') ||
+      String(payload?.city ?? tenant.city ?? '').trim();
+    const postalCode =
+      colMap.get('POSTAL_CODE') || String(payload?.pincode ?? '').trim();
+
+    if (!fullName && !phone && !email) {
+      throw new BadRequestException(
+        'Google Ads payload must contain FULL_NAME, PHONE_NUMBER, or EMAIL.',
+      );
+    }
+
+    const gclid = String(payload?.gcl_id ?? '').trim();
+    const formId = String(payload?.form_id ?? '').trim();
+    const leadId = String(payload?.lead_id ?? `GADS-${Date.now()}`).trim();
+    const product = String(
+      payload?.product ??
+        (campaignId ? `Google Ads Campaign #${campaignId}` : 'Google Search Lead Form'),
+    ).trim();
+
+    const metaParts = [
+      formId ? `Form ID: ${formId}` : '',
+      campaignId ? `Campaign: ${campaignId}` : '',
+      gclid ? `GCLID: ${gclid}` : '',
+      ...customAnswers,
+    ].filter(Boolean);
+
+    return this.ingestRecords({
+      auth: ownerAuth,
+      tenant,
+      channel: 'google_ads_webhook',
+      mode: payload?.is_test ? 'sandbox' : 'live_api',
+      autoWelcome: cfg?.autoWhatsAppWelcome !== false,
+      records: [
+        {
+          externalQueryId: leadId,
+          name: fullName || `Google Ads Lead ${phone || email}`,
+          company,
+          phone,
+          email,
+          city,
+          pincode: postalCode,
+          product,
+          message:
+            metaParts.join(' · ') || 'Google Ads Lead Form Extension submission',
+        },
+      ],
+    });
+  }
+
   async simulateConnectorWebhook(
     authHeader: string | undefined,
     dto: SimulateConnectorWebhookDto,
@@ -2114,7 +2536,9 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       company:
         dto.channel === 'meta_lead_ads'
           ? ''
-          : `Sharma Industrial Enterprises`,
+          : dto.channel === 'google_ads_webhook'
+            ? 'Sharma Precision Works'
+            : 'Sharma Industrial Enterprises',
       phone: dto.phone?.trim() || `+91 98115 4${suffix}`,
       email: `buyer${suffix}@example.in`,
       city: dto.city?.trim() || tenant.city || 'Noida',
@@ -2123,11 +2547,18 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
         dto.product?.trim() ||
         (dto.channel === 'meta_lead_ads'
           ? 'Meta Instant Quote Form'
-          : dto.channel === 'justdial_feed'
-            ? 'Industrial Voltage Stabilizers'
-            : 'Bulk Copper Control Panel 3-Phase'),
+          : dto.channel === 'google_ads_webhook'
+            ? 'Google Search High-Intent Quote'
+            : dto.channel === 'justdial_feed'
+              ? 'Industrial Voltage Stabilizers'
+              : 'Bulk Copper Control Panel 3-Phase'),
       message: `Simulated live ${dto.channel.replace(/_/g, ' ')} capture with auto-routing & <10s WhatsApp.`,
-      estimatedValue: dto.channel === 'tradeindia_feed' ? 240000 : 85000,
+      estimatedValue:
+        dto.channel === 'tradeindia_feed'
+          ? 240000
+          : dto.channel === 'google_ads_webhook'
+            ? 145000
+            : 85000,
     };
 
     return this.ingestRecords({

@@ -6360,6 +6360,11 @@ export class SuperAdminService implements OnModuleInit {
         status: item.status,
         ownerNotes: item.ownerNotes || '',
         source: item.source || 'company_contact',
+        demoDate: item.demoDate || '',
+        demoSlotTime24: item.demoSlotTime24 || '',
+        demoSlotLabel: item.demoSlotLabel || '',
+        bookingRef: item.bookingRef || '',
+        bookedAt: item.bookedAt || '',
         createdAt:
           (item as { createdAt?: Date }).createdAt?.toISOString?.() || '',
         updatedAt:
@@ -6448,5 +6453,150 @@ export class SuperAdminService implements OnModuleInit {
     });
 
     return { deleted: true, id: inquiryId };
+  }
+
+  private getIstNowParts() {
+    const nowIst = new Date(Date.now() + 5.5 * 3600_000);
+    return {
+      ymd: nowIst.toISOString().slice(0, 10),
+      minutesOfDay: nowIst.getUTCHours() * 60 + nowIst.getUTCMinutes(),
+    };
+  }
+
+  private formatIstTime12(time24: string): string {
+    const [hStr, mStr] = time24.split(':');
+    const h = Number(hStr);
+    const period = h >= 12 ? 'PM' : 'AM';
+    const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+    return `${h12}:${mStr} ${period} IST`;
+  }
+
+  async getPublicContactDemoSlots(dateInput?: string) {
+    const istNow = this.getIstNowParts();
+    const dateYmd =
+      dateInput && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())
+        ? dateInput.trim()
+        : istNow.ymd;
+
+    const dow = new Date(`${dateYmd}T00:00:00Z`).getUTCDay();
+    if (dow === 0) {
+      return {
+        dateYmd,
+        timezone: 'Asia/Kolkata (IST)',
+        durationMinutes: 30,
+        closedReason: 'Sunday closed — please select Monday to Saturday.',
+        slots: [],
+      };
+    }
+
+    const bookedRows = await this.contactInquiryModel
+      .find({
+        demoDate: dateYmd,
+        status: { $ne: 'archived' },
+      })
+      .select('demoSlotTime24')
+      .lean()
+      .exec();
+
+    const bookedSet = new Set(
+      bookedRows.map((r) => String(r.demoSlotTime24 || '').trim()).filter(Boolean),
+    );
+
+    const slots: Array<{ time24: string; label: string; available: boolean }> =
+      [];
+    for (let mins = 10 * 60; mins <= 18 * 60; mins += 30) {
+      const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+      const mm = String(mins % 60).padStart(2, '0');
+      const time24 = `${hh}:${mm}`;
+      const isPastToday =
+        dateYmd < istNow.ymd ||
+        (dateYmd === istNow.ymd && mins <= istNow.minutesOfDay + 30);
+      const available = !isPastToday && !bookedSet.has(time24);
+      slots.push({
+        time24,
+        label: this.formatIstTime12(time24),
+        available,
+      });
+    }
+
+    return {
+      dateYmd,
+      timezone: 'Asia/Kolkata (IST)',
+      durationMinutes: 30,
+      closedReason: '',
+      slots,
+    };
+  }
+
+  async bookPublicContactDemoSlot(
+    inquiryId: string,
+    body: { dateYmd: string; time24: string },
+  ) {
+    if (!Types.ObjectId.isValid(inquiryId)) {
+      throw new BadRequestException('Invalid inquiry reference ID.');
+    }
+    const dateYmd = String(body?.dateYmd || '').trim();
+    const time24 = String(body?.time24 || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd) || !/^\d{2}:\d{2}$/.test(time24)) {
+      throw new BadRequestException('Valid YYYY-MM-DD date and HH:mm time slot are required.');
+    }
+
+    const inquiry = await this.contactInquiryModel.findById(inquiryId).exec();
+    if (!inquiry) {
+      throw new NotFoundException('Inquiry record not found.');
+    }
+
+    const availability = await this.getPublicContactDemoSlots(dateYmd);
+    const chosen = availability.slots.find((s) => s.time24 === time24);
+    if (!chosen || !chosen.available) {
+      throw new BadRequestException(
+        'Selected time slot is no longer available. Please pick another IST slot.',
+      );
+    }
+
+    const bookingRef = `HQ-DEMO-${randomBytes(3).toString('hex').toUpperCase()}`;
+    const slotLabel = this.formatIstTime12(time24);
+    const bookedAt = new Date().toISOString();
+
+    inquiry.demoDate = dateYmd;
+    inquiry.demoSlotTime24 = time24;
+    inquiry.demoSlotLabel = slotLabel;
+    inquiry.bookingRef = bookingRef;
+    inquiry.bookedAt = bookedAt;
+    inquiry.status = 'demo_scheduled';
+    await inquiry.save();
+
+    const startUtc = new Date(`${dateYmd}T${time24}:00+05:30`);
+    const endUtc = new Date(startUtc.getTime() + 30 * 60_000);
+    const fmtIcs = (d: Date) =>
+      d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    const icsContent = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Leadsetu Technologies//HQ Walkthrough Scheduler//EN',
+      'BEGIN:VEVENT',
+      `UID:${bookingRef}@leadsetu.in`,
+      `DTSTAMP:${fmtIcs(new Date())}`,
+      `DTSTART:${fmtIcs(startUtc)}`,
+      `DTEND:${fmtIcs(endUtc)}`,
+      `SUMMARY:Leadsetu CRM Walkthrough - ${inquiry.company}`,
+      `DESCRIPTION:Live executive demo (${inquiry.topic}) for ${inquiry.name} (${inquiry.company}). Ref: ${bookingRef}`,
+      'LOCATION:Online Video / Phone (+91 8851520832)',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    return {
+      inquiryId: inquiry._id.toString(),
+      bookingRef,
+      dateYmd,
+      time24,
+      slotLabel,
+      durationMinutes: 30,
+      company: inquiry.company,
+      name: inquiry.name,
+      email: inquiry.email,
+      icsContent,
+    };
   }
 }
