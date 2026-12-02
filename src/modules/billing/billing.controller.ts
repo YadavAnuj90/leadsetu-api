@@ -210,7 +210,7 @@ export class BillingController {
   @ApiBearerAuth('access-token')
   @ApiOperation({
     summary:
-      'Authorize a Leadsetu sandbox checkout order and issue a valid HMAC-SHA256 signed payment payload for verification',
+      'Authorize a DialMint sandbox checkout order and issue a valid HMAC-SHA256 signed payment payload for verification',
   })
   async authorizeSandboxOrder(
     @Headers('authorization') authorization: string | undefined,

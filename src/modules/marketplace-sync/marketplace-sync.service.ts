@@ -165,7 +165,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
           {
             userId: String(fallbackOwner._id),
             tenantId: String(tenant._id),
-            email: String(fallbackOwner.email || 'scheduler@leadsetu.in'),
+            email: String(fallbackOwner.email || 'scheduler@dialmint.in'),
             name: String(fallbackOwner.name || 'IndiaMART Auto-Sync'),
             role: String(fallbackOwner.role || 'owner'),
           },
@@ -211,7 +211,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
           {
             userId: String(tiOwner._id),
             tenantId: String(tiTenant._id),
-            email: String(tiOwner.email || 'scheduler@leadsetu.in'),
+            email: String(tiOwner.email || 'scheduler@dialmint.in'),
             name: String(tiOwner.name || 'TradeIndia Auto-Pull'),
             role: String(tiOwner.role || 'owner'),
           },
@@ -438,7 +438,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
     }
 
     const companyName = String(
-      tenant?.companyName || tenant?.name || 'Leadsetu Partner',
+      tenant?.companyName || tenant?.name || 'DialMint Partner',
     ).trim();
     const productSearchText =
       params.productHint || params.leadDoc.notes || '';
@@ -527,7 +527,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
                   id: randomBytes(6).toString('hex'),
                   type: 'whatsapp',
                   description: `Auto-WhatsApp Speed-to-Lead dispatched in ${speedToLeadSeconds}s: "${renderedMsg.slice(0, 140)}"`,
-                  authorName: 'Leadsetu Speed-to-Lead Bot',
+                  authorName: 'DialMint Speed-to-Lead Bot',
                   createdAt: contactedIso,
                 },
               ],
@@ -787,7 +787,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
             id: randomBytes(6).toString('hex'),
             type: 'created',
             description: `Captured via ${params.channel.toUpperCase()}${extId ? ` (${extId})` : ''} · Auto-assigned to ${repName}${matchedZone ? ` (Zone: ${matchedZone})` : ''}${isJunkFlagged ? ` · Junk/Broker Shield: "${junkKeyword}"` : ''}.`,
-            authorName: 'Leadsetu Omnichannel Capture',
+            authorName: 'DialMint Omnichannel Capture',
             createdAt: nowIso,
           },
         ],
@@ -1880,7 +1880,7 @@ export class MarketplaceSyncService implements OnModuleInit, OnModuleDestroy {
       ownerAuth: {
         userId: String(owner._id),
         tenantId: String(tenant._id),
-        email: String(owner.email || 'webhook@leadsetu.in'),
+        email: String(owner.email || 'webhook@dialmint.in'),
         name: String(owner.name || 'Webhook Capture'),
         role: String(owner.role || 'owner'),
       },

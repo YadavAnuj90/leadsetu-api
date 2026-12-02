@@ -76,7 +76,7 @@ export class AddTeamMemberDto {
   name!: string;
 
   @ApiProperty({
-    description: 'Work email — used as the login ID. Must not already be registered on Leadsetu.',
+    description: 'Work email — used as the login ID. Must not already be registered on DialMint.',
     example: 'rohit.verma@yadavtraders.in',
   })
   email!: string;
@@ -607,7 +607,7 @@ export class TeamService {
     }
 
     if (await this.userModel.exists({ email })) {
-      throw new ConflictException('This email is already registered with a Leadsetu account.');
+      throw new ConflictException('This email is already registered with a DialMint account.');
     }
     await this.assertPhoneFreeInWorkspace(actor, phone);
 
@@ -674,7 +674,7 @@ export class TeamService {
                 sent: false,
                 provider: 'preview' as const,
                 inviteUrl,
-                emailSubject: `You're invited to ${inviteSenderName} on Leadsetu CRM`,
+                emailSubject: `You're invited to ${inviteSenderName} on DialMint CRM`,
                 emailPreview: inviteUrl,
               }
             : await dispatchTeamInviteEmail({
@@ -726,7 +726,7 @@ export class TeamService {
       } catch (err) {
         if (isDuplicateKeyError(err, 'userCode')) continue;
         if (isDuplicateKeyError(err, 'email')) {
-          throw new ConflictException('This email is already registered with a Leadsetu account.');
+          throw new ConflictException('This email is already registered with a DialMint account.');
         }
         throw err;
       }

@@ -235,11 +235,11 @@ export interface BillingCheckoutOrderDoc {
 }
 
 const LEADSETU_SELLER = {
-  sellerCompany: 'Leadsetu Technologies (Anujalite Tech Pvt. Ltd.)',
+  sellerCompany: 'DialMint Technologies (Anujalite Tech Pvt. Ltd.)',
   sellerGstin: '07AABCL4821K1Z5',
   sellerAddress:
     'Tower B, 7th Floor, Sector 62, Noida Electronic City, UP – 201309, India',
-  sellerEmail: 'billing@leadsetu.in',
+  sellerEmail: 'billing@dialmint.in',
 };
 
 @Injectable()
@@ -1039,7 +1039,7 @@ export class BillingService {
         }
       } catch (err) {
         this.logger.warn(
-          `Razorpay Orders API fallback to Leadsetu signed order: ${
+          `Razorpay Orders API fallback to DialMint signed order: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -1048,10 +1048,10 @@ export class BillingService {
 
     const nowIso = new Date().toISOString();
     const recipientLabel =
-      tenant.companyName?.trim() || tenant.name || 'Leadsetu Workspace';
+      tenant.companyName?.trim() || tenant.name || 'DialMint Workspace';
     const defaultGreeting = topupPack
       ? `Instant Quota Add-On Activated for ${recipientLabel}: ${topupPack.name} (${topupPack.description}).`
-      : `Dear ${recipientLabel} Team, thank you for choosing Leadsetu to bridge every B2B lead, deal, and GST workflow! Your ${spec.name} is active with 18% GST Input Tax Credit eligibility. Warm regards, Team Leadsetu (New Delhi).`;
+      : `Dear ${recipientLabel} Team, thank you for choosing DialMint to bridge every B2B lead, deal, and GST workflow! Your ${spec.name} is active with 18% GST Input Tax Credit eligibility. Warm regards, Team DialMint (New Delhi).`;
 
     const orderDoc: BillingCheckoutOrderDoc = {
       orderId,
@@ -1232,7 +1232,7 @@ export class BillingService {
     const isTopupOrder = order.orderType === 'topup_pack';
     const invoiceNumber = `${isTopupOrder ? 'LS-ADDON' : 'LS-SUB'}-${now.getFullYear()}-${String(100 + seq)}`;
     const recipientLabel =
-      tenant.companyName?.trim() || tenant.name || 'Leadsetu Workspace';
+      tenant.companyName?.trim() || tenant.name || 'DialMint Workspace';
     const buyerState = (tenant.state || tenant.city || 'Delhi (07)').trim();
 
     const newInvoice: SubscriptionInvoiceRecord = {

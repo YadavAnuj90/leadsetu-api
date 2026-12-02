@@ -1032,7 +1032,7 @@ export class AnalyticsService {
                 : sev === 'info'
                   ? ('info' as const)
                   : ('high' as const),
-            title: String(m.title || `Leadsetu HQ Update: ${String(m.entityLabel || '')}`),
+            title: String(m.title || `DialMint HQ Update: ${String(m.entityLabel || '')}`),
             subtitle: String(m.excerpt || ''),
             href: String(m.href || '/support-hq'),
             createdAt: m.createdAt

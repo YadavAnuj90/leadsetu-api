@@ -136,7 +136,7 @@ export class CreateSuperAdminOperatorDto {
   @ApiProperty({ example: 'Anuj Yadav' })
   name!: string;
 
-  @ApiProperty({ example: 'hq-security@leadsetu.in' })
+  @ApiProperty({ example: 'hq-security@dialmint.in' })
   email!: string;
 
   @ApiPropertyOptional({ example: '+91 98112 45678' })
@@ -145,7 +145,7 @@ export class CreateSuperAdminOperatorDto {
   @ApiProperty({ example: 'StrongVault#2026' })
   password!: string;
 
-  @ApiPropertyOptional({ example: 'Leadsetu HQ Platform Authority' })
+  @ApiPropertyOptional({ example: 'DialMint HQ Platform Authority' })
   territory?: string;
 }
 
@@ -416,7 +416,7 @@ export class ProvisionWorkspaceDto {
 
   @ApiPropertyOptional({
     description: 'Optional initial password (auto-generated securely if omitted)',
-    example: 'Leadsetu@2026',
+    example: 'DialMint@2026',
   })
   ownerPassword?: string;
 

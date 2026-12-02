@@ -190,7 +190,7 @@ export class BookingSchedulerService {
 
     return {
       slug: cfg.slug,
-      companyName: String(tenant.companyName || tenant.name || 'Leadsetu Business').trim(),
+      companyName: String(tenant.companyName || tenant.name || 'DialMint Business').trim(),
       logoUrl: tenant.logoUrl || '',
       city: tenant.city || 'India',
       title: cfg.title,
@@ -259,7 +259,7 @@ export class BookingSchedulerService {
       .lean();
     let assignedUserId = fallbackOwner ? String(fallbackOwner._id) : '';
     let assignedRepName = fallbackOwner?.name || 'Sales Specialist';
-    let assignedRepEmail = fallbackOwner?.email || 'team@leadsetu.in';
+    let assignedRepEmail = fallbackOwner?.email || 'team@dialmint.in';
 
     if (this.leadRoutingService) {
       try {
@@ -302,7 +302,7 @@ export class BookingSchedulerService {
         id: randomBytes(6).toString('hex'),
         type: 'note',
         description: `Booked ${duration}m consultation on ${dateYmd} at ${label12} (${topic}) via Booking Scheduler.`,
-        authorName: 'Leadsetu Booking Scheduler',
+        authorName: 'DialMint Booking Scheduler',
         createdAt: nowIso,
       });
       await leadDoc.save();
@@ -330,7 +330,7 @@ export class BookingSchedulerService {
             id: randomBytes(6).toString('hex'),
             type: 'created',
             description: `Self-booked ${duration}m appointment for ${dateYmd} at ${label12} IST -> Assigned to ${assignedRepName}.`,
-            authorName: 'Leadsetu Booking Scheduler',
+            authorName: 'DialMint Booking Scheduler',
             createdAt: nowIso,
           },
         ],
@@ -361,7 +361,7 @@ export class BookingSchedulerService {
     const bookingRef = `BK-${dateYmd.replace(/-/g, '').slice(2)}-${randomBytes(2).toString('hex').toUpperCase()}`;
     let confirmationSent = false;
     const companyName = String(
-      tenant.companyName || tenant.name || 'Leadsetu Partner',
+      tenant.companyName || tenant.name || 'DialMint Partner',
     ).trim();
 
     if (
@@ -381,7 +381,7 @@ export class BookingSchedulerService {
         const waRes = await this.inboxService.dispatchAutomatedWhatsApp({
           tenantId: tenantIdStr,
           userId: assignedUserId,
-          actorName: 'Leadsetu Booking Scheduler',
+          actorName: 'DialMint Booking Scheduler',
           linkedEntityType: 'lead',
           linkedEntityId: String(leadDoc._id),
           contactName: guestName,
@@ -446,7 +446,7 @@ export class BookingSchedulerService {
     const icsContent = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//Leadsetu CRM//Booking Scheduler//EN',
+      'PRODID:-//DialMint CRM//Booking Scheduler//EN',
       'BEGIN:VEVENT',
       `UID:${bookingRef}@leadsetu.in`,
       `DTSTAMP:${formatIcsUtc(new Date())}`,
@@ -595,7 +595,7 @@ export class BookingSchedulerService {
       if (!appt.leadId || !appt.assignedRepId) continue;
 
       const companyName = String(
-        tenant?.companyName || tenant?.name || 'Leadsetu Partner',
+        tenant?.companyName || tenant?.name || 'DialMint Partner',
       ).trim();
       const msg = `Reminder: Namaste ${appt.guestName} ji! Your *${companyName}* call with ${appt.assignedRepName} starts shortly at *${appt.slotLabel} IST* (Ref: ${appt.bookingRef}). Reply if you need to reschedule.`;
       try {

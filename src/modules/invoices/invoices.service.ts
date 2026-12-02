@@ -801,7 +801,7 @@ export class InvoicesService {
 
     const sellerGstin = String(tenant?.gstin || '').trim().toUpperCase();
     const sellerCompany = String(
-      tenant?.companyName || tenant?.name || 'Leadsetu Workspace',
+      tenant?.companyName || tenant?.name || 'DialMint Workspace',
     ).trim();
     const sellerState = String(tenant?.state || tenant?.city || '09 - Uttar Pradesh').trim();
     const sellerStateCode =
@@ -1485,7 +1485,7 @@ export class InvoicesService {
 
     const csv = [headers.map(csvEscape).join(','), ...rows].join('\r\n');
     const periodTag = dataset.period.month === 'all' ? new Date().toISOString().slice(0, 10) : dataset.period.month;
-    const filename = `Leadsetu-GSTR1-${section.toUpperCase()}-${periodTag}.csv`;
+    const filename = `DialMint-GSTR1-${section.toUpperCase()}-${periodTag}.csv`;
 
     await this.auditService?.record({
       tenantId: auth.tenantId,
@@ -1528,7 +1528,7 @@ export class InvoicesService {
     const dataset = await this.computeGstr1Dataset(auth, query?.month);
     const sellerGstin = dataset.seller.gstin || 'URP';
     const sellerStcd = dataset.seller.stateCode || '09';
-    const sellerLegalName = dataset.seller.companyName || 'Leadsetu Seller';
+    const sellerLegalName = dataset.seller.companyName || 'DialMint Seller';
     const sellerAddr = dataset.seller.address || dataset.seller.state || 'India';
 
     let ewayRequiredCount = 0;
@@ -1626,7 +1626,7 @@ export class InvoicesService {
 
     const periodTag =
       dataset.period.month === 'all' ? 'ALL-PERIODS' : dataset.period.month;
-    const filename = `Leadsetu-EInvoice-EWay-IRPv1.1-${periodTag}.json`;
+    const filename = `DialMint-EInvoice-EWay-IRPv1.1-${periodTag}.json`;
 
     await this.auditService?.record({
       tenantId: auth.tenantId,
@@ -1706,7 +1706,7 @@ export class InvoicesService {
       upiId: upiConfigured ? rawUpi : rawUpi || 'leadsetu.b2b@icici',
       upiConfigured,
       merchantName: String(
-        saved.merchantName || tenant?.name || 'Leadsetu Technologies Pvt. Ltd.',
+        saved.merchantName || tenant?.name || 'DialMint Technologies Pvt. Ltd.',
       ),
       autoChasersEnabled: saved.autoChasersEnabled !== false,
       autoHoldAfterDays: Number(saved.autoHoldAfterDays ?? 30),
@@ -1732,7 +1732,7 @@ export class InvoicesService {
         .replace(/[^a-zA-Z0-9 ]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 50) || 'Leadsetu Business';
+        .slice(0, 50) || 'DialMint Business';
     const pn = encodeURIComponent(cleanName);
     const cleanRef =
       invoiceNumber.replace(/[^a-zA-Z0-9]+/g, '').slice(0, 35) || 'INV';
@@ -2688,7 +2688,7 @@ export class InvoicesService {
       approvedByName: doc.approvedByName || '',
       approvedAt: doc.approvedAt || '',
       convertedToInvoiceId: doc.convertedToInvoiceId || '',
-      sellerName: String(tenant?.name || 'Leadsetu Technologies Pvt. Ltd.'),
+      sellerName: String(tenant?.name || 'DialMint Technologies Pvt. Ltd.'),
       sellerCity: String(tenant?.city || 'Noida Electronic City, UP'),
       createdAt: (doc as unknown as { createdAt?: Date }).createdAt
         ? new Date((doc as unknown as { createdAt: Date }).createdAt).toISOString()
@@ -3583,7 +3583,7 @@ export class InvoicesService {
         <PARTYLEDGERNAME>${party}</PARTYLEDGERNAME>
         <PARTYGSTIN>${xmlEscape(cleanGstin)}</PARTYGSTIN>
         <PLACEOFSUPPLY>${xmlEscape(dto.placeOfSupply || '')}</PLACEOFSUPPLY>
-        <NARRATION>${xmlEscape(`Leadsetu GST Sales ${dto.invoiceNumber} · ${dto.placeOfSupply}`)}</NARRATION>
+        <NARRATION>${xmlEscape(`DialMint GST Sales ${dto.invoiceNumber} · ${dto.placeOfSupply}`)}</NARRATION>
         <ALLLEDGERENTRIES.LIST><LEDGERNAME>${party}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-${dto.grandTotal.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>
         <ALLLEDGERENTRIES.LIST><LEDGERNAME>B2B Sales Account</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>${dto.taxableAmount.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>
         ${taxEntries}
@@ -3675,7 +3675,7 @@ export class InvoicesService {
 </ENVELOPE>`;
 
     const periodTag = month === 'all' ? new Date().toISOString().slice(0, 10) : month;
-    const filename = `Leadsetu-TallyPrime-Complete-${periodTag}.xml`;
+    const filename = `DialMint-TallyPrime-Complete-${periodTag}.xml`;
 
     await this.auditService?.record({
       tenantId: auth.tenantId,
@@ -3866,7 +3866,7 @@ export class InvoicesService {
 
   buildDocumentPdfBuffer(
     doc: InvoiceDocument,
-    sellerCompany = 'Leadsetu Technologies',
+    sellerCompany = 'DialMint Technologies',
     publicUrl = '',
   ): Buffer {
     const isQuote = doc.docType === 'proforma_quote';
@@ -4037,7 +4037,7 @@ export class InvoicesService {
       40,
       96,
       8,
-      `Authorized Signatory - ${sellerCompany} | Generated via Leadsetu GST & WhatsApp Cloud Engine`,
+      `Authorized Signatory - ${sellerCompany} | Generated via DialMint GST & WhatsApp Cloud Engine`,
       true,
     );
 
@@ -4135,7 +4135,7 @@ export class InvoicesService {
     ]);
 
     const sellerCompany = String(
-      tenantDoc?.companyName || tenantDoc?.name || 'Leadsetu Technologies',
+      tenantDoc?.companyName || tenantDoc?.name || 'DialMint Technologies',
     ).trim();
     const actorName = String(
       userDoc?.name || auth.email.split('@')[0] || 'Sales & Accounts',
@@ -4677,7 +4677,7 @@ export class InvoicesService {
     if (courier === 'DTDC') {
       return `https://www.dtdc.in/tracking/shipment-tracking.asp?strCnno=${cleanAwb}`;
     }
-    return `https://leadsetu.in/track/${cleanAwb}`;
+    return `https://dialmint.in/track/${cleanAwb}`;
   }
 
   /**
@@ -4810,7 +4810,7 @@ export class InvoicesService {
             {
               userId: auth.userId,
               tenantId: auth.tenantId,
-              email: auth.email || 'team@leadsetu.in',
+              email: auth.email || 'team@dialmint.in',
               name: auth.name || 'Sales Team',
               role: 'admin',
             },

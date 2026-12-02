@@ -45,7 +45,7 @@ async function run() {
 
   const email = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SUPER_ADMIN_PASSWORD;
-  const name = process.env.SUPER_ADMIN_NAME?.trim() || 'Leadsetu HQ Authority';
+  const name = process.env.SUPER_ADMIN_NAME?.trim() || 'DialMint HQ Authority';
 
   if (!email || !password || password.length < 10) {
     console.error(
@@ -73,7 +73,7 @@ async function run() {
 
   if (!hq) {
     hq = await TenantModel.create({
-      name: 'Leadsetu Platform HQ',
+      name: 'DialMint Platform HQ',
       slug: 'leadsetu-platform-hq',
       accountId: await generateAccountId(TenantModel),
       plan: 'enterprise',
@@ -107,7 +107,7 @@ async function run() {
       departmentPreset: 'hq',
       permissions: ['*'],
       isActive: true,
-      territory: 'Leadsetu Platform HQ',
+      territory: 'DialMint Platform HQ',
     });
     console.log(`Created new Super Admin Authority account: ${email}`);
   }

@@ -123,7 +123,7 @@ export class CreateProductDto {
   @ApiPropertyOptional({ example: 'Heavy-duty oil-cooled copper wound servo stabilizer with 2-year warranty.' })
   description?: string;
 
-  @ApiPropertyOptional({ example: 'https://leadsetu.in/brochures/servo-150kva.pdf' })
+  @ApiPropertyOptional({ example: 'https://dialmint.in/brochures/servo-150kva.pdf' })
   brochureUrl?: string;
 
   @ApiPropertyOptional({ default: true })

@@ -18,7 +18,7 @@ import type { Request } from 'express';
 import { LeadFormsService } from './lead-forms.service';
 import type { LeadForm } from './schemas/lead-form.schema';
 
-@ApiTags('Leadsetu Instant Forms (Builder)')
+@ApiTags('DialMint Instant Forms (Builder)')
 @ApiBearerAuth()
 @Controller('lead-forms')
 export class LeadFormsController {

@@ -58,7 +58,7 @@ export class CreateEmailTemplateDto {
   })
   category?: EmailTemplateCategory;
 
-  @ApiProperty({ example: 'Proforma Quotation for {{companyName}} — Leadsetu CRM' })
+  @ApiProperty({ example: 'Proforma Quotation for {{companyName}} — DialMint CRM' })
   subject!: string;
 
   @ApiProperty({

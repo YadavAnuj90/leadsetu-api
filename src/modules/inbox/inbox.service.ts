@@ -103,8 +103,8 @@ export const SUPPORTED_WHATSAPP_VARIABLES: WhatsAppVariableMeta[] = [
   { key: 'city', token: '{{city}}', label: 'City', example: 'Mumbai' },
   { key: 'phone', token: '{{phone}}', label: 'Phone Number', example: '+91 98112 45678' },
   { key: 'agent_name', token: '{{agent_name}}', label: 'Your Name (Agent)', example: 'Anuj' },
-  { key: 'quote_link', token: '{{quote_link}}', label: 'Quotation Link', example: 'https://leadsetu.in/quote/demo' },
-  { key: 'call_link', token: '{{call_link}}', label: 'Click-to-Call Link', example: 'https://leadsetu.in/call/demo' },
+  { key: 'quote_link', token: '{{quote_link}}', label: 'Quotation Link', example: 'https://dialmint.in/quote/demo' },
+  { key: 'call_link', token: '{{call_link}}', label: 'Click-to-Call Link', example: 'https://dialmint.in/call/demo' },
 ];
 
 export const DEFAULT_WHATSAPP_TEMPLATES: Array<{
@@ -581,7 +581,7 @@ export class InboxService {
       managedWabaId,
       managedAccessToken,
       managedDisplayNumber: raw.managedDisplayNumber || '',
-      managedDisplayName: raw.managedDisplayName || 'Leadsetu Business Cloud',
+      managedDisplayName: raw.managedDisplayName || 'DialMint Business Cloud',
       managedAvailable: Boolean(
         managedSenderEnabled && managedPhoneNumberId && managedAccessToken,
       ),
@@ -706,7 +706,7 @@ export class InboxService {
     };
   }
 
-  // ─── Built-In Leadsetu & Per-Tenant WhatsApp Cloud Config ─────────────────
+  // ─── Built-In DialMint & Per-Tenant WhatsApp Cloud Config ─────────────────
 
   async getWhatsAppConfig(auth: InboxAuthContext) {
     const [tenant, platform] = await Promise.all([
@@ -920,7 +920,7 @@ export class InboxService {
 
     if (!platform.metaAppId || !platform.metaAppSecret) {
       throw new BadRequestException(
-        'Leadsetu Meta Tech Provider App is not configured yet by Platform Admin.',
+        'DialMint Meta Tech Provider App is not configured yet by Platform Admin.',
       );
     }
 
@@ -1014,7 +1014,7 @@ export class InboxService {
       entityType: 'security',
       entityId: auth.tenantId,
       entityLabel: tenant.name,
-      summary: `Connected WhatsApp Business (${verifiedPhoneNumber || phoneNumberId}) via 1-click Leadsetu Embedded Signup`,
+      summary: `Connected WhatsApp Business (${verifiedPhoneNumber || phoneNumberId}) via 1-click DialMint Embedded Signup`,
     });
 
     return this.sanitizeWhatsAppConfig(tenant, true, platform);
@@ -1030,7 +1030,7 @@ export class InboxService {
 
     if (!platform.managedAvailable) {
       throw new BadRequestException(
-        'Leadsetu Managed WhatsApp Gateway is not configured by Platform Admin yet.',
+        'DialMint Managed WhatsApp Gateway is not configured by Platform Admin yet.',
       );
     }
 
@@ -1964,7 +1964,7 @@ export class InboxService {
           renderedText ||
             (normalizedAttachment
               ? `Shared ${normalizedAttachment.type}: ${normalizedAttachment.url}`
-              : 'Reply from Leadsetu CRM'),
+              : 'Reply from DialMint CRM'),
         );
         if (graphRes.ok) {
           msgStatus = 'sent';
@@ -2011,7 +2011,7 @@ export class InboxService {
               body: params.ctaButton.amountInr
                 ? `Tap below to settle ₹${Number(params.ctaButton.amountInr).toLocaleString('en-IN')} securely via Razorpay / UPI.`
                 : 'Tap below to complete your payment securely via Razorpay / UPI.',
-              footerText: 'Auto-reconciled GST receipt via Leadsetu',
+              footerText: 'Auto-reconciled GST receipt via DialMint',
               displayText: params.ctaButton.label || 'Pay Now',
               url: params.ctaButton.url,
             })
@@ -2195,7 +2195,7 @@ export class InboxService {
 
   /**
    * Programmatic outbound WhatsApp dispatch used by Campaigns & Workflows.
-   * Respects buyer DND opt-out, uses built-in Leadsetu / tenant Meta runtime,
+   * Respects buyer DND opt-out, uses built-in DialMint / tenant Meta runtime,
    * logs to buyer's /inbox ConversationThread, and writes CRM timeline activity.
    */
   async dispatchAutomatedWhatsApp(params: {
@@ -2389,7 +2389,7 @@ export class InboxService {
               body: params.ctaButton.amountInr
                 ? `Tap below to pay ₹${Number(params.ctaButton.amountInr).toLocaleString('en-IN')} securely via Razorpay / UPI.`
                 : 'Tap below to pay securely via Razorpay / UPI.',
-              footerText: 'Auto-reconciled GST receipt via Leadsetu',
+              footerText: 'Auto-reconciled GST receipt via DialMint',
               displayText: params.ctaButton.label || 'Pay Now',
               url: params.ctaButton.url,
             })
@@ -3741,7 +3741,7 @@ export class InboxService {
 
     const vars = {
       buyerName: buyerName || 'Sir/Madam',
-      company: String((tenant.companyName as string) || companyName || 'Leadsetu Partner'),
+      company: String((tenant.companyName as string) || companyName || 'DialMint Partner'),
     };
     const nowIso = new Date().toISOString();
     const tenantObjId = new Types.ObjectId(tenantId);
@@ -4077,8 +4077,8 @@ export class InboxService {
         auth: {
           userId: conv.ownerId?.toString() || 'system-bot',
           tenantId,
-          email: 'whatsapp-bot@leadsetu.in',
-          name: 'Leadsetu WhatsApp Bot',
+          email: 'whatsapp-bot@dialmint.in',
+          name: 'DialMint WhatsApp Bot',
           role: 'system',
         },
         doc: conv,
@@ -4343,7 +4343,7 @@ export class InboxService {
         refId: 'preset_demo_consultation',
         title: 'Live Product Demo & Engineering Consultation',
         category: 'company_faq',
-        content: `Need a live video walkthrough, technical spec sizing, or bulk dealer quote? Book a 30-minute consultation slot directly via our Leadsetu Booking Calendar and receive instant WhatsApp confirmation + 1-hour reminder.`,
+        content: `Need a live video walkthrough, technical spec sizing, or bulk dealer quote? Book a 30-minute consultation slot directly via our DialMint Booking Calendar and receive instant WhatsApp confirmation + 1-hour reminder.`,
         tags: ['demo', 'sample', 'call', 'book', 'meeting', 'consultation'],
       },
     ];
@@ -4603,7 +4603,7 @@ export class InboxService {
           : '';
 
       const conciergeInstruction = [
-        `You are Leadsetu 24x7 AI Sales Concierge.`,
+        `You are DialMint 24x7 AI Sales Concierge.`,
         `Max discount cap is ${policy.maxDiscountPct}% — NEVER approve any discount above ${policy.maxDiscountPct}%.`,
         kbContextText,
         signals.data.productName
@@ -4750,7 +4750,7 @@ export class InboxService {
           auth: {
             userId,
             tenantId,
-            email: 'ai-concierge@leadsetu.in',
+            email: 'ai-concierge@dialmint.in',
             name: 'SetuAI Concierge (24x7)',
             role: 'system',
           },
@@ -5225,7 +5225,7 @@ export class InboxService {
             ) || null;
 
           if (!conv) {
-            // Shared Leadsetu Managed Gateway cannot guess which tenant owns an unknown inbound number.
+            // Shared DialMint Managed Gateway cannot guess which tenant owns an unknown inbound number.
             if (!tenant) {
               continue;
             }

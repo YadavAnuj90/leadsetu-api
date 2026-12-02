@@ -42,7 +42,7 @@ export class TenantsController {
   @Get('me/billing')
   @ApiOperation({
     summary:
-      'Get active subscription plan, Leadsetu seller GST details, and attached payment invoices',
+      'Get active subscription plan, DialMint seller GST details, and attached payment invoices',
   })
   async getBilling(@Headers('authorization') authorization: string | undefined) {
     const auth = await this.tenantsService.verifyAuth(authorization);
@@ -52,7 +52,7 @@ export class TenantsController {
   @Post('me/billing/subscribe')
   @ApiOperation({
     summary:
-      'Purchase, upgrade, or renew a Leadsetu subscription plan and attach a new GST Tax Invoice PDF record',
+      'Purchase, upgrade, or renew a DialMint subscription plan and attach a new GST Tax Invoice PDF record',
   })
   @ApiBody({ type: SubscribePlanDto })
   async subscribe(
@@ -74,7 +74,7 @@ export class TenantsController {
 
   @Post('me/topup-requests')
   @ApiOperation({
-    summary: 'Request an AI or WhatsApp quota top-up from Leadsetu Super Admin',
+    summary: 'Request an AI or WhatsApp quota top-up from DialMint Super Admin',
     description: 'Submits a manual quota top-up approval request visible in the Super Admin queue.',
   })
   @ApiBody({

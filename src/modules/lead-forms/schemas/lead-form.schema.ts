@@ -80,7 +80,7 @@ export class LeadForm {
   @Prop({ trim: true, default: 'LS' })
   logoText!: string;
 
-  @Prop({ trim: true, default: 'Leadsetu Partner' })
+  @Prop({ trim: true, default: 'DialMint Partner' })
   companyName!: string;
 
   @Prop({ default: 'draft', enum: ['live', 'draft', 'paused'], index: true })
@@ -118,7 +118,7 @@ export class LeadForm {
       instantWhatsappWelcome: true,
       whatsappTemplate: 'b2b_gst_proforma_instant_v2',
       fireMetaCapi: true,
-      defaultSourceTag: 'Leadsetu Instant Form',
+      defaultSourceTag: 'DialMint Instant Form',
       setuAiScoring: true,
     }),
   })

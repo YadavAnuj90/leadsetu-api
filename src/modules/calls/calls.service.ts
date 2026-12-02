@@ -3092,7 +3092,7 @@ export class CallsService {
         entityLabel: `${callRef} (Support Ticket Access)`,
         resourceType: 'call_telemetry',
         resourceId: call._id.toString(),
-        summary: `Leadsetu Support (${auth.email}) inspected call telemetry ${callRef}. Reason: ${cleanReason}`,
+        summary: `DialMint Support (${auth.email}) inspected call telemetry ${callRef}. Reason: ${cleanReason}`,
         severity: 'warning',
         visibility: 'platform',
         ip: reqMeta?.ip || '',

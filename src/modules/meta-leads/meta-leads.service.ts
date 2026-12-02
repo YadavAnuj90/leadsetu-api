@@ -221,7 +221,7 @@ export class MetaLeadsService {
     const tenantOid = new Types.ObjectId(auth.tenantId);
     const tenant = await this.tenantModel.findById(tenantOid).lean().exec();
     const companyLabel = String(
-      tenant?.companyName || tenant?.name || 'Leadsetu Business',
+      tenant?.companyName || tenant?.name || 'DialMint Business',
     ).trim();
 
     let pages: Array<{ id: string; name: string; access_token: string }> = [];

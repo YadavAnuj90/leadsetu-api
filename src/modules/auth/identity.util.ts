@@ -17,7 +17,7 @@ export interface ExistsCapableModel {
 
 /**
  * Workspace (admin account) ID: exactly 5 digits, 10000–99999.
- * Capacity: 90,000 workspaces — widen this if Leadsetu ever outgrows it.
+ * Capacity: 90,000 workspaces — widen this if DialMint ever outgrows it.
  */
 export const ACCOUNT_ID_LENGTH = 5;
 

@@ -57,7 +57,7 @@ async function dispatchTransactionalEmail(params: {
   actionUrl: string;
   logLabel: string;
 }): Promise<EmailDispatchResult> {
-  const fromEmail = process.env.EMAIL_FROM || 'noreply@leadsetu.in';
+  const fromEmail = process.env.EMAIL_FROM || 'noreply@dialmint.in';
 
   if (process.env.RESEND_API_KEY) {
     try {
@@ -148,13 +148,13 @@ export async function dispatchTeamInviteEmail(
   // Send company name in invitations; fall back to admin/inviter name only when no company name is configured.
   const companyLabel = input.companyName?.trim() || '';
   const senderDisplayName =
-    companyLabel || input.inviterName?.trim() || 'Leadsetu CRM';
+    companyLabel || input.inviterName?.trim() || 'DialMint CRM';
 
-  const emailSubject = `You're invited to ${senderDisplayName} on Leadsetu CRM (${roleLabel})`;
+  const emailSubject = `You're invited to ${senderDisplayName} on DialMint CRM (${roleLabel})`;
   const emailPreview = [
     `Hi ${input.memberName},`,
     '',
-    `${senderDisplayName} has invited you to join Leadsetu CRM as a ${roleLabel}.`,
+    `${senderDisplayName} has invited you to join DialMint CRM as a ${roleLabel}.`,
     '',
     `Workspace Account ID: #${input.accountId}`,
     `Your 10-Digit User ID: #${input.userCode}`,
@@ -173,9 +173,9 @@ export async function dispatchTeamInviteEmail(
 
   const htmlBody = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8faff;border:1px solid #e2e8f0;border-radius:16px;color:#0f172a;">
-      <h2 style="margin:0 0 8px;color:#0f172a;">Welcome to ${senderDisplayName} on Leadsetu CRM</h2>
+      <h2 style="margin:0 0 8px;color:#0f172a;">Welcome to ${senderDisplayName} on DialMint CRM</h2>
       <p style="margin:0 0 16px;font-size:14px;color:#334155;">
-        Hi <strong>${input.memberName}</strong>, <strong>${senderDisplayName}</strong> has created your <strong>${roleLabel}</strong> account and invited you to Leadsetu CRM.
+        Hi <strong>${input.memberName}</strong>, <strong>${senderDisplayName}</strong> has created your <strong>${roleLabel}</strong> account and invited you to DialMint CRM.
       </p>
       <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin-bottom:16px;font-size:13px;">
         <div><strong>Workspace Account ID:</strong> #${input.accountId}</div>
@@ -214,11 +214,11 @@ export async function dispatchTeamInviteEmail(
 export async function dispatchPasswordResetEmail(
   input: PasswordResetEmailInput,
 ): Promise<EmailDispatchResult> {
-  const emailSubject = `Reset your Leadsetu CRM password (${input.workspaceName})`;
+  const emailSubject = `Reset your DialMint CRM password (${input.workspaceName})`;
   const textBody = [
     `Hi ${input.memberName},`,
     '',
-    `We received a request to reset your Leadsetu CRM password for ${input.workspaceName}.`,
+    `We received a request to reset your DialMint CRM password for ${input.workspaceName}.`,
     '',
     `Reset your password using this one-time link (expires in ${input.expiresInMinutes} minutes):`,
     input.resetUrl,
@@ -228,7 +228,7 @@ export async function dispatchPasswordResetEmail(
 
   const htmlBody = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8faff;border:1px solid #e2e8f0;border-radius:16px;color:#0f172a;">
-      <h2 style="margin:0 0 8px;color:#0f172a;">Reset Your Leadsetu CRM Password</h2>
+      <h2 style="margin:0 0 8px;color:#0f172a;">Reset Your DialMint CRM Password</h2>
       <p style="margin:0 0 16px;font-size:14px;color:#334155;">
         Hi <strong>${input.memberName}</strong>, we received a password reset request for your account in <strong>${input.workspaceName}</strong>.
       </p>

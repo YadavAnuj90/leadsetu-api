@@ -252,7 +252,7 @@ export class MetaLeadsProcessor implements OnModuleDestroy {
     // Resolve owner / assignee
     let assignedUserId = String(formConfig?.defaultAssigneeId || '').trim();
     let assignedRepName = 'Sales Specialist';
-    let assignedRepEmail = 'meta-leads@leadsetu.in';
+    let assignedRepEmail = 'meta-leads@dialmint.in';
 
     if (assignedUserId && Types.ObjectId.isValid(assignedUserId)) {
       const explicitUser = await this.userModel

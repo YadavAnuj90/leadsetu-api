@@ -253,7 +253,7 @@ export class UpdateRecoveryConfigDto {
   @ApiPropertyOptional({ example: 'leadsetu@icici' })
   upiId?: string;
 
-  @ApiPropertyOptional({ example: 'Leadsetu Technologies Pvt. Ltd.' })
+  @ApiPropertyOptional({ example: 'DialMint Technologies Pvt. Ltd.' })
   merchantName?: string;
 
   @ApiPropertyOptional({ default: true })

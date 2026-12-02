@@ -110,7 +110,7 @@ export class UniversalWebhooksService {
     const raw = (
       this.configService.get<string>('PUBLIC_WEBHOOK_BASE_URL') ||
       process.env.PUBLIC_WEBHOOK_BASE_URL ||
-      'https://api.leadsetu.in/v1'
+      'https://api.dialmint.in/v1'
     )
       .trim()
       .replace(/\/+$/, '');

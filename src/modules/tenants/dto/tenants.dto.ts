@@ -66,7 +66,7 @@ export class SubscribePlanDto {
 
   @ApiPropertyOptional({
     example:
-      'Thank you for choosing Leadsetu to bridge every B2B lead, deal & GST workflow!',
+      'Thank you for choosing DialMint to bridge every B2B lead, deal & GST workflow!',
   })
   greetingNote?: string;
 

@@ -47,7 +47,7 @@ export class RegisterSwaggerDto implements RegisterInput {
 
   @ApiProperty({
     description: 'Account password (minimum 6 characters)',
-    example: 'Leadsetu@2026',
+    example: 'DialMint@2026',
     minLength: 6,
   })
   password!: string;
@@ -87,7 +87,7 @@ export class LoginSwaggerDto implements LoginInput {
 
   @ApiProperty({
     description: 'Account password',
-    example: 'Leadsetu@2026',
+    example: 'DialMint@2026',
   })
   password!: string;
 }
@@ -150,7 +150,7 @@ export class AuthController {
   @ApiOperation({
     summary: 'Register a new Workspace Tenant & Owner User',
     description:
-      'Creates a new Tenant workspace in Leadsetu Cloud, sets the 7-day refreshToken in an HttpOnly cookie, and returns `{ accessToken, user, tenant }`.',
+      'Creates a new Tenant workspace in DialMint Cloud, sets the 7-day refreshToken in an HttpOnly cookie, and returns `{ accessToken, user, tenant }`.',
   })
   @ApiBody({ type: RegisterSwaggerDto })
   @ApiResponse({
@@ -329,8 +329,8 @@ export class AuthController {
       properties: {
         token: { type: 'string', example: 'inv_tok_8f3b2c...' },
         email: { type: 'string', example: 'rohit.verma@rselectricals.in' },
-        password: { type: 'string', example: 'Leadsetu@2026' },
-        newPassword: { type: 'string', example: 'Leadsetu@2026' },
+        password: { type: 'string', example: 'DialMint@2026' },
+        newPassword: { type: 'string', example: 'DialMint@2026' },
         mode: { type: 'string', enum: ['login', 'set_password'], example: 'set_password' },
       },
     },

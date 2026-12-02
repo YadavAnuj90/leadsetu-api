@@ -33,7 +33,7 @@ describe('UniversalWebhooksModule Unit & Integration Suite', () => {
             protocol: 'http',
             secure: false,
             headers: {},
-            hostname: 'crm.leadsetu.in',
+            hostname: 'crm.dialmint.in',
             ...reqOverrides,
           }),
         }),
@@ -43,7 +43,7 @@ describe('UniversalWebhooksModule Unit & Integration Suite', () => {
       process.env.NODE_ENV = 'production';
       const ctx = makeMockContext({
         protocol: 'http',
-        headers: { host: 'api.leadsetu.in' },
+        headers: { host: 'api.dialmint.in' },
       });
 
       expect(() => guard.canActivate(ctx)).toThrow(ForbiddenException);
@@ -57,7 +57,7 @@ describe('UniversalWebhooksModule Unit & Integration Suite', () => {
       const ctx = makeMockContext({
         protocol: 'https',
         secure: true,
-        headers: { host: 'api.leadsetu.in' },
+        headers: { host: 'api.dialmint.in' },
       });
 
       expect(guard.canActivate(ctx)).toBe(true);
@@ -68,7 +68,7 @@ describe('UniversalWebhooksModule Unit & Integration Suite', () => {
       const ctx = makeMockContext({
         protocol: 'http',
         headers: {
-          host: 'api.leadsetu.in',
+          host: 'api.dialmint.in',
           'x-forwarded-proto': 'https, http',
         },
       });

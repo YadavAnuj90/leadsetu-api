@@ -705,7 +705,7 @@ export class InboxController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Complete 1-click Meta Embedded Signup onboarding using Leadsetu Tech Provider app',
+      'Complete 1-click Meta Embedded Signup onboarding using DialMint Tech Provider app',
   })
   @ApiBody({
     schema: {
@@ -736,7 +736,7 @@ export class InboxController {
   @Post('whatsapp-config/use-managed')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Activate Leadsetu Managed WhatsApp Cloud Gateway on this workspace',
+    summary: 'Activate DialMint Managed WhatsApp Cloud Gateway on this workspace',
   })
   async activateLeadsetuManaged(
     @Headers('authorization') authorization: string | undefined,

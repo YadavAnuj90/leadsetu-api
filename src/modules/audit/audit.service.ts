@@ -337,7 +337,7 @@ export class AuditService {
 
     return {
       accountId: String(tenant?.accountId || ''),
-      workspaceName: String(tenant?.name || 'Leadsetu Workspace'),
+      workspaceName: String(tenant?.name || 'DialMint Workspace'),
       maskPhoneForAgents,
       blockAgentExport,
       viewerMasked,

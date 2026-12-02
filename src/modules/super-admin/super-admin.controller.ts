@@ -78,7 +78,7 @@ export class SuperAdminController {
       required: ['name', 'email', 'password', 'setupKey'],
       properties: {
         name: { type: 'string', example: 'Anjali Yadav' },
-        email: { type: 'string', example: 'founder@leadsetu.in' },
+        email: { type: 'string', example: 'founder@dialmint.in' },
         password: { type: 'string', example: 'LeadsetuHQ@2026' },
         phone: { type: 'string', example: '+91 9811001122' },
         setupKey: { type: 'string', example: 'LEADSETU_ROOT_KEY' },
@@ -358,7 +358,7 @@ export class SuperAdminController {
 
   @Get('audit-logs')
   @ApiOperation({
-    summary: 'Read immutable Leadsetu HQ Platform Audit & Security Trail',
+    summary: 'Read immutable DialMint HQ Platform Audit & Security Trail',
     description: 'Queries platform-wide HQ audit events filterable by severity level, free-text search, and max row limit.',
   })
   @ApiQuery({ name: 'severity', required: false, description: 'Filter by event severity (e.g. info, warn, critical)' })
@@ -631,7 +631,7 @@ export class SuperAdminController {
 
   @Get('whatsapp-provider')
   @ApiOperation({
-    summary: 'Get central Leadsetu Meta Tech Provider & Managed WhatsApp Gateway configuration',
+    summary: 'Get central DialMint Meta Tech Provider & Managed WhatsApp Gateway configuration',
   })
   async getWhatsAppProvider(
     @Headers('authorization') authorization: string | undefined,
@@ -642,8 +642,8 @@ export class SuperAdminController {
 
   @Patch('whatsapp-provider')
   @ApiOperation({
-    summary: 'Update central Leadsetu Meta Tech Provider App & Managed WhatsApp Gateway credentials',
-    description: 'Configures the central Meta Tech Provider credentials and Leadsetu Managed WhatsApp sender settings.',
+    summary: 'Update central DialMint Meta Tech Provider App & Managed WhatsApp Gateway credentials',
+    description: 'Configures the central Meta Tech Provider credentials and DialMint Managed WhatsApp sender settings.',
   })
   @ApiBody({
     schema: {
@@ -689,7 +689,7 @@ export class SuperAdminController {
 
   @Post('whatsapp-provider/test')
   @ApiOperation({
-    summary: 'Test Leadsetu Managed WhatsApp Cloud Phone Number ID & Access Token via graph.facebook.com',
+    summary: 'Test DialMint Managed WhatsApp Cloud Phone Number ID & Access Token via graph.facebook.com',
     description: 'Verifies live Meta Graph API connectivity for either supplied credentials or the stored Managed WhatsApp Gateway config.',
   })
   @ApiBody({

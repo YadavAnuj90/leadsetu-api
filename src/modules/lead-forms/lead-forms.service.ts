@@ -151,7 +151,7 @@ export class LeadFormsService {
       subheadline: raw.subheadline || '',
       brandColor: raw.brandColor || '#2563EB',
       logoText: raw.logoText || 'LS',
-      companyName: raw.companyName || 'Leadsetu Partner',
+      companyName: raw.companyName || 'DialMint Partner',
       status: raw.status || 'draft',
       trustBullets: Array.isArray(raw.trustBullets) ? raw.trustBullets : [],
       steps: Array.isArray(raw.steps) ? raw.steps : [],
@@ -173,7 +173,7 @@ export class LeadFormsService {
           raw.automation?.whatsappTemplate || 'b2b_gst_proforma_instant_v2',
         fireMetaCapi: raw.automation?.fireMetaCapi !== false,
         defaultSourceTag:
-          raw.automation?.defaultSourceTag || 'Leadsetu Instant Form',
+          raw.automation?.defaultSourceTag || 'DialMint Instant Form',
         setuAiScoring: raw.automation?.setuAiScoring !== false,
       },
       channels: {
@@ -230,7 +230,7 @@ export class LeadFormsService {
 
     const tenant = await this.tenantModel.findById(tenantOid).lean();
     const companyName = String(
-      tenant?.companyName || tenant?.name || 'Leadsetu Partner',
+      tenant?.companyName || tenant?.name || 'DialMint Partner',
     ).trim();
     const words = companyName.split(/\s+/).filter(Boolean);
     const initials = (
@@ -631,7 +631,7 @@ export class LeadFormsService {
     const tenantOid = new Types.ObjectId(auth.tenantId);
     const tenant = await this.tenantModel.findById(tenantOid).lean();
     const companyName = String(
-      body.companyName || tenant?.companyName || tenant?.name || 'Leadsetu Partner',
+      body.companyName || tenant?.companyName || tenant?.name || 'DialMint Partner',
     ).trim();
 
     const rawTitle = String(body.title || 'Untitled Form').trim();
@@ -671,7 +671,7 @@ export class LeadFormsService {
         instantWhatsappWelcome: true,
         whatsappTemplate: 'b2b_gst_proforma_instant_v2',
         fireMetaCapi: true,
-        defaultSourceTag: 'Leadsetu Instant Form',
+        defaultSourceTag: 'DialMint Instant Form',
         setuAiScoring: true,
       },
       channels: body.channels || { link: true, widget: true, qr: true },
@@ -1040,7 +1040,7 @@ export class LeadFormsService {
             contactName: body?.name?.trim() || `+91 ${p10}`,
             phone: normalized || `+91${p10}`,
             channel: 'whatsapp',
-            initialMessage: `Your Leadsetu verification code for ${doc.companyName} is *${code}*. Valid for 10 minutes.`,
+            initialMessage: `Your DialMint verification code for ${doc.companyName} is *${code}*. Valid for 10 minutes.`,
             via: 'inbox',
             logToTimeline: false,
           },
@@ -1220,7 +1220,7 @@ export class LeadFormsService {
         id: randomBytes(6).toString('hex'),
         type: 'note',
         description: `Re-submitted Instant Form "${doc.title}"${utmSource ? ` (${utmSource})` : ''}: ${answerSummaryLines}`,
-        authorName: 'Leadsetu Instant Forms',
+        authorName: 'DialMint Instant Forms',
         createdAt: nowIso,
       });
       await leadDoc.save();
@@ -1267,7 +1267,7 @@ export class LeadFormsService {
 
       const tags = [
         'Instant Form',
-        doc.automation?.defaultSourceTag || 'Leadsetu Instant Form',
+        doc.automation?.defaultSourceTag || 'DialMint Instant Form',
         formTag,
       ];
       if (otpVerified) tags.push('WhatsApp OTP Verified');
@@ -1302,7 +1302,7 @@ export class LeadFormsService {
             id: randomBytes(6).toString('hex'),
             type: 'created',
             description: `Submitted Instant Form "${doc.title}"${utmSource ? ` from ${utmSource}` : ''} · Assigned to ${repName}.`,
-            authorName: 'Leadsetu Instant Forms',
+            authorName: 'DialMint Instant Forms',
             createdAt: nowIso,
           },
         ],

@@ -177,7 +177,7 @@ export class TenantSecurityGuard implements CanActivate {
         error: 'Unauthorized',
         code: 'SESSION_REVOKED',
         message:
-          'Your session was force-revoked by Leadsetu Security Authority. Please sign in again.',
+          'Your session was force-revoked by DialMint Security Authority. Please sign in again.',
       });
     }
 
@@ -189,7 +189,7 @@ export class TenantSecurityGuard implements CanActivate {
       }
       if (tenant.status === 'suspended') {
         throw new ForbiddenException(
-          'This workspace has been suspended by Leadsetu HQ.',
+          'This workspace has been suspended by DialMint HQ.',
         );
       }
       if ((payload.tsv ?? 1) < (tenant.sessionVersion ?? 1)) {
@@ -208,7 +208,7 @@ export class TenantSecurityGuard implements CanActivate {
           statusCode: 403,
           error: 'Forbidden',
           code: 'IP_NOT_ALLOWLISTED',
-          message: `Access denied: Your IP (${clientIp}) is outside the workspace IP allowlist enforced by Leadsetu HQ.`,
+          message: `Access denied: Your IP (${clientIp}) is outside the workspace IP allowlist enforced by DialMint HQ.`,
         });
       }
     }

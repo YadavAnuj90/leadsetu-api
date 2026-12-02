@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────
-//  LEADSETU SHARED CONTRACTS  (types/contracts.ts)
+//  DIALMINT SHARED CONTRACTS  (types/contracts.ts)
 //  ⚠️  Keep this file IN SYNC across all 3 repos:
 //      leadsetu-ai   → src/types/contracts.ts
 //      leadsetu-api  → src/types/contracts.ts

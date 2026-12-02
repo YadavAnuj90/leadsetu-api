@@ -134,7 +134,7 @@ export function buildDefaultWhatsAppBotFlowConfig(): WhatsAppBotFlowConfig {
       hinglish:
         'Namaste {{buyer_name}} ji! Aaj hum aapki kya madad kar sakte hain? Instant update ke liye neeche button select karein:',
     },
-    footerText: 'Powered by Leadsetu CRM',
+    footerText: 'Powered by DialMint CRM',
     branches: [
       {
         id: 'branch_rate_card',
@@ -449,7 +449,7 @@ export function interpolateBotVars(
   vars: { buyerName: string; company: string },
 ): string {
   const buyer = String(vars.buyerName || 'Sir/Madam').trim() || 'Sir/Madam';
-  const company = String(vars.company || 'Leadsetu Partner').trim();
+  const company = String(vars.company || 'DialMint Partner').trim();
   return String(template || '')
     .replace(/\{\{\s*buyer_name\s*\}\}/gi, buyer)
     .replace(/\{\{\s*company\s*\}\}/gi, company);

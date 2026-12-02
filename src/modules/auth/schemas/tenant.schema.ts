@@ -173,7 +173,7 @@ export class SubscriptionInvoiceRecord {
   @Prop({ trim: true, default: '' })
   buyerEmail!: string;
 
-  @Prop({ trim: true, default: 'Leadsetu Technologies (Anujalite Tech Pvt. Ltd.)' })
+  @Prop({ trim: true, default: 'DialMint Technologies (Anujalite Tech Pvt. Ltd.)' })
   sellerCompany!: string;
 
   @Prop({ trim: true, default: '07AABCL4821K1Z5' })
@@ -186,7 +186,7 @@ export class SubscriptionInvoiceRecord {
   })
   sellerAddress!: string;
 
-  @Prop({ trim: true, default: 'billing@leadsetu.in' })
+  @Prop({ trim: true, default: 'billing@dialmint.in' })
   sellerEmail!: string;
 }
 
@@ -511,7 +511,7 @@ export class Tenant {
   @Prop({ default: 'trial', enum: ['trial', 'active', 'suspended'] })
   status!: 'trial' | 'active' | 'suspended';
 
-  /** Distinguishes Leadsetu HQ internal system tenant from customer workspaces. */
+  /** Distinguishes DialMint HQ internal system tenant from customer workspaces. */
   @Prop({ type: Boolean, default: false })
   isPlatformHq?: boolean;
 
@@ -683,7 +683,7 @@ export class Tenant {
   @Prop({ trim: true, default: '' })
   lastExpiryReminderDate?: string;
 
-  /** Internal account note visible only in Leadsetu Super Admin panel. */
+  /** Internal account note visible only in DialMint Super Admin panel. */
   @Prop({ trim: true, default: '' })
   assignedManagerNote?: string;
 

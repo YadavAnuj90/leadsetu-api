@@ -572,7 +572,7 @@ export class WhatsappCallingService implements OnModuleInit {
         cfg.businessDisplayName ||
         rawPlatform.managedDisplayName ||
         tenant.companyName ||
-        'Leadsetu Workspace',
+        'DialMint Workspace',
     };
   }
 

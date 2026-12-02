@@ -87,7 +87,7 @@ export function buildOtpAuthUri(params: {
   accountEmail: string;
   issuer?: string;
 }): string {
-  const issuer = params.issuer || 'Leadsetu CRM';
+  const issuer = params.issuer || 'DialMint CRM';
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(params.accountEmail)}`;
   return `otpauth://totp/${label}?secret=${encodeURIComponent(params.secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

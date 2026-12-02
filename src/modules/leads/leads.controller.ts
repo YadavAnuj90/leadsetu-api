@@ -285,7 +285,7 @@ export class LeadsController {
   @Post('extension-token')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Issue a 30-day JWT Bearer token for the Leadsetu Chrome Extension Side Panel',
+    summary: 'Issue a 30-day JWT Bearer token for the DialMint Chrome Extension Side Panel',
   })
   async issueExtensionToken(
     @Headers('authorization') authorization: string | undefined,

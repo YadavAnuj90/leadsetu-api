@@ -60,15 +60,15 @@ async function bootstrap() {
 
   // ─── Swagger / OpenAPI Configuration ─────────────────
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('Leadsetu AI CRM — Backend API')
+    .setTitle('DialMint AI CRM — Backend API')
     .setDescription(
-      'Official OpenAPI 3.0 specification for Leadsetu CRM. Includes Multi-Tenant Auth, SetuAI Lead Scoring, Visual Kanban Deals Pipeline, B2B Contacts & GST Directory, Omnichannel WhatsApp Cloud & Email CRM, WebRTC Calling, Razorpay 18% GST Collections, Public Portals, and Super Admin HQ.'
+      'Official OpenAPI 3.0 specification for DialMint CRM. Includes Multi-Tenant Auth, SetuAI Lead Scoring, Visual Kanban Deals Pipeline, B2B Contacts & GST Directory, Omnichannel WhatsApp Cloud & Email CRM, WebRTC Calling, Razorpay 18% GST Collections, Public Portals, and Super Admin HQ.'
     )
     .setVersion('2.0.0')
     .setContact(
-      'Leadsetu Engineering',
+      'DialMint Engineering',
       process.env.FRONTEND_URL || 'http://localhost:3000',
-      'hello@leadsetu.in'
+      'hello@dialmint.in'
     )
     .addBearerAuth(
       {
@@ -104,11 +104,11 @@ async function bootstrap() {
     .addTag('14. Document Center & Compliance Vault', 'GST certificates, brochures, contracts & signed sales assets')
     .addTag('14. HQ Platform Support Tickets', 'Tenant escalations & platform engineering support desk')
     .addTag('15. SaaS Billing, Razorpay Checkout & Webhooks', 'Plans, proration, Razorpay subscriptions, invoices & GST credit notes')
-    .addTag('15. Super Admin Platform Authority', 'Leadsetu HQ governance, tenant provisioning, DPDP controls, billing ledger, careers & inquiries')
+    .addTag('15. Super Admin Platform Authority', 'DialMint HQ governance, tenant provisioning, DPDP controls, billing ledger, careers & inquiries')
     .addTag('16. Native CRM Voice Calling', 'Click-to-call WebRTC, Twilio/Exotel bridge & callback links')
     .addTag('16B. WhatsApp Business Calling API (WebRTC)', 'Meta Business Calling API WebRTC calls, prepaid ₹0.45/min wallet & telemetry')
     .addTag('16. AI Copilot & 3 Indian B2B Pillars', 'SetuAI credit risk, Udhaar chasers, voice-to-CRM & dealer desk intelligence')
-    .addTag('Leadsetu Instant Forms (Builder)', 'Manage public lead forms & OTP micro-pages')
+    .addTag('DialMint Instant Forms (Builder)', 'Manage public lead forms & OTP micro-pages')
     .addTag('Public Instant Forms (/f/[slug])', 'Unauthenticated public instant forms & WhatsApp OTP submit')
     .addTag('IndiaMART Pull & Marketplace Speed-to-Lead', 'IndiaMART & Justdial sync settings & appointment slots')
     .addTag('Public Embeddable Booking Scheduler', 'Unauthenticated /book/[slug] scheduling endpoints')
@@ -156,7 +156,7 @@ async function bootstrap() {
   expressApp.get('/v1/docs-postman.json', servePostmanCollection);
 
   const swaggerUiOptions = {
-    customSiteTitle: 'Leadsetu API Docs — Swagger UI',
+    customSiteTitle: 'DialMint API Docs — Swagger UI',
     customCss: SWAGGER_POSTMAN_CSS,
     customJsStr: SWAGGER_POSTMAN_JS,
     swaggerOptions: {
@@ -173,7 +173,7 @@ async function bootstrap() {
   SwaggerModule.setup('v1/docs', app, document, swaggerUiOptions);
 
   await app.listen(port);
-  bootLogger.log(`🚀 Leadsetu API running on http://localhost:${port}/v1`);
+  bootLogger.log(`🚀 DialMint API running on http://localhost:${port}/v1`);
   bootLogger.log(`📘 Swagger API Docs live at http://localhost:${port}/docs`);
   bootLogger.log(
     `📮 Postman v2.1 Collection live at http://localhost:${port}/v1/docs-postman.json`,

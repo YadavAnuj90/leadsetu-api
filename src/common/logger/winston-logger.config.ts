@@ -53,7 +53,7 @@ export function createLeadsetuWinstonOptions(): WinstonModuleOptions {
         winston.format.colorize({ all: true }),
         winston.format.printf(
           ({ timestamp, level, message, context, stack, ...meta }) => {
-            const ctxLabel = context ? `[${String(context)}]` : '[Leadsetu]';
+            const ctxLabel = context ? `[${String(context)}]` : '[DialMint]';
             const metaKeys = Object.keys(meta).filter(
               (k) => k !== 'service' && meta[k] !== undefined,
             );

@@ -298,7 +298,7 @@ export const DEFAULT_DUNNING_POLICY: DunningPolicy = {
   whatsappTemplateEnabled: true,
   emailReminderEnabled: true,
   reminderMessageTemplate:
-    'Namaste {{tenantName}} team, aapka Leadsetu {{planName}} trial/billing cycle {{daysLeft}} din me expire ho raha hai. Continuous WhatsApp & GST billing access ke liye Settings -> Billing me upgrade karein.',
+    'Namaste {{tenantName}} team, aapka DialMint {{planName}} trial/billing cycle {{daysLeft}} din me expire ho raha hai. Continuous WhatsApp & GST billing access ke liye Settings -> Billing me upgrade karein.',
   lastRunAt: '',
   lastRunSummary: '',
 };
@@ -431,7 +431,7 @@ export class PlatformConfig {
 
   @Prop({
     trim: true,
-    default: 'Scheduled Leadsetu Cloud optimization window. All CRM data remains safe.',
+    default: 'Scheduled DialMint Cloud optimization window. All CRM data remains safe.',
   })
   maintenanceBanner!: string;
 

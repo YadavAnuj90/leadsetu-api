@@ -68,7 +68,7 @@ const PARAM_DESCRIPTION_HINTS: Record<string, string> = {
   code: 'Unique coupon, invite, or referral code',
   tenantId: 'Workspace / company tenant identifier',
   userId: 'Team member user identifier',
-  operatorId: 'Leadsetu HQ Super Admin operator identifier',
+  operatorId: 'DialMint HQ Super Admin operator identifier',
   requestId: 'Request record identifier',
   paymentId: 'Recorded payment transaction identifier',
   templateId: 'WhatsApp approved template ID or name',
@@ -221,7 +221,7 @@ export function sanitizeAndEnrichOpenApiDocument(
   document.servers = [
     {
       url: defaultServerUrl,
-      description: 'Leadsetu CRM Primary API Server',
+      description: 'DialMint CRM Primary API Server',
     },
   ];
 
@@ -283,7 +283,7 @@ export function sanitizeAndEnrichOpenApiDocument(
       op.parameters = Array.from(seenParams.values());
 
       // Populate crisp, useful operation descriptions if blank
-      const tagLabel = op.tags?.[0] ?? 'Leadsetu API';
+      const tagLabel = op.tags?.[0] ?? 'DialMint API';
       const authNote = usesBearer
         ? 'Requires `Authorization: Bearer <accessToken>` header (use the Authorize button or `{{accessToken}}` in Postman).'
         : 'Public or webhook signature-verified endpoint (no CRM user Bearer JWT required).';
@@ -481,7 +481,7 @@ export function convertOpenApiToPostmanCollection(
 
   return {
     info: {
-      name: document.info.title || 'Leadsetu AI CRM — Backend API',
+      name: document.info.title || 'DialMint AI CRM — Backend API',
       description:
         `${document.info.description ?? ''}\n\n` +
         '### Quick Start in Postman\n' +
@@ -509,7 +509,7 @@ export function convertOpenApiToPostmanCollection(
         key: 'baseUrl',
         value: baseUrl,
         type: 'string',
-        description: 'Leadsetu API base host (no trailing slash)',
+        description: 'DialMint API base host (no trailing slash)',
       },
       {
         key: 'accessToken',
@@ -675,7 +675,7 @@ export const SWAGGER_POSTMAN_JS = `
     bar.className = 'ls-postman-bar';
     bar.innerHTML =
       '<div class="ls-postman-copy">' +
-        '<div class="ls-postman-title">Leadsetu API Workspace &bull; OpenAPI 3.0 &amp; Postman v2.1</div>' +
+        '<div class="ls-postman-title">DialMint API Workspace &bull; OpenAPI 3.0 &amp; Postman v2.1</div>' +
         '<div class="ls-postman-sub">Every endpoint includes descriptions, path/query params, sample payloads, and Bearer JWT setup (<code>{{accessToken}}</code>).</div>' +
       '</div>' +
       '<div class="ls-postman-actions">' +
@@ -710,7 +710,7 @@ export const SWAGGER_POSTMAN_JS = `
         backdrop.className = 'ls-pm-modal-backdrop';
         backdrop.innerHTML =
           '<div class="ls-pm-modal" role="dialog" aria-modal="true">' +
-            '<h3>Open Leadsetu API in Postman</h3>' +
+            '<h3>Open DialMint API in Postman</h3>' +
             '<p>Import all tagged folders, sample JSON payloads, and pre-configured <code>{{baseUrl}}</code> + <code>{{accessToken}}</code> variables into Postman Desktop or Web:</p>' +
             '<div class="ls-pm-url-box">' +
               '<input type="text" readonly value="' + postmanUrl + '" id="ls-pm-modal-input" />' +

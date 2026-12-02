@@ -160,7 +160,7 @@ export class SuperAdminService implements OnModuleInit {
       const envPassword = this.configService.get<string>('SUPER_ADMIN_PASSWORD');
       const envName =
         this.configService.get<string>('SUPER_ADMIN_NAME')?.trim() ||
-        'Leadsetu HQ Authority';
+        'DialMint HQ Authority';
 
       if (envEmail && envPassword && envPassword.length >= 10) {
         const hqTenant = await this.ensureHqTenant();
@@ -174,7 +174,7 @@ export class SuperAdminService implements OnModuleInit {
           departmentPreset: 'hq',
           permissions: ['*'],
           isActive: true,
-          territory: 'Leadsetu HQ Authority',
+          territory: 'DialMint HQ Authority',
         });
         console.log(`🛡️  Seeded Super Admin from environment: ${envEmail}`);
       } else {
@@ -195,7 +195,7 @@ export class SuperAdminService implements OnModuleInit {
         key: 'global',
         maintenanceMode: false,
         maintenanceBanner:
-          'Scheduled Leadsetu Cloud optimization window. All CRM data remains safe.',
+          'Scheduled DialMint Cloud optimization window. All CRM data remains safe.',
         allowNewSignups: true,
         defaultTrialDays: 14,
         planMatrix: DEFAULT_PLAN_MATRIX,
@@ -217,7 +217,7 @@ export class SuperAdminService implements OnModuleInit {
       .exec();
     if (!hq) {
       hq = await this.tenantModel.create({
-        name: 'Leadsetu Platform HQ',
+        name: 'DialMint Platform HQ',
         slug: 'leadsetu-platform-hq',
         accountId: await generateAccountId(this.tenantModel),
         plan: 'enterprise',
@@ -306,7 +306,7 @@ export class SuperAdminService implements OnModuleInit {
       departmentPreset: 'hq',
       permissions: ['*'],
       isActive: true,
-      territory: 'Leadsetu Platform HQ',
+      territory: 'DialMint Platform HQ',
     });
 
     this.runtimeSetupToken = null;
@@ -321,7 +321,7 @@ export class SuperAdminService implements OnModuleInit {
       {
         action: 'super_admin.vault_initialized',
         severity: 'critical',
-        summary: `Initialized Leadsetu Super Admin Authority Vault (${created.email})`,
+        summary: `Initialized DialMint Super Admin Authority Vault (${created.email})`,
         ipAddress,
       },
     );
@@ -365,7 +365,7 @@ export class SuperAdminService implements OnModuleInit {
     }
     if (user.role !== 'super_admin') {
       throw new ForbiddenException(
-        'Access Denied: Leadsetu Super Admin Authority is required for this endpoint.',
+        'Access Denied: DialMint Super Admin Authority is required for this endpoint.',
       );
     }
 
@@ -639,7 +639,7 @@ export class SuperAdminService implements OnModuleInit {
           resource,
           used: currentUsed,
           limit,
-          message: `Monthly ${isAi ? 'SetuAI calls' : 'WhatsApp Cloud messages'} quota exceeded (${currentUsed}/${limit}). Upgrade your plan or contact Leadsetu HQ for an Add-on Quota Pack.`,
+          message: `Monthly ${isAi ? 'SetuAI calls' : 'WhatsApp Cloud messages'} quota exceeded (${currentUsed}/${limit}). Upgrade your plan or contact DialMint HQ for an Add-on Quota Pack.`,
         },
         HttpStatus.TOO_MANY_REQUESTS,
       );
@@ -672,7 +672,7 @@ export class SuperAdminService implements OnModuleInit {
 
     if (state.maintenanceMode) {
       throw new ServiceUnavailableException(
-        state.maintenanceBanner || 'Leadsetu Cloud is currently in maintenance mode.',
+        state.maintenanceBanner || 'DialMint Cloud is currently in maintenance mode.',
       );
     }
 
@@ -694,9 +694,9 @@ export class SuperAdminService implements OnModuleInit {
       const source = state.effectiveFeatureDetails[featureKey]?.source;
       const reason =
         source === 'kill_switch'
-          ? 'temporarily disabled platform-wide by Leadsetu HQ kill-switch'
+          ? 'temporarily disabled platform-wide by DialMint HQ kill-switch'
           : source === 'override_off'
-            ? 'disabled for your workspace by Leadsetu Super Admin'
+            ? 'disabled for your workspace by DialMint Super Admin'
             : 'not enabled on your current workspace plan';
       throw new ForbiddenException({
         statusCode: 403,
@@ -1965,7 +1965,7 @@ export class SuperAdminService implements OnModuleInit {
       id: `subinv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       invoiceNumber,
       plan: dto.plan,
-      planName: planSpec.name || `Leadsetu ${dto.plan.toUpperCase()}`,
+      planName: planSpec.name || `DialMint ${dto.plan.toUpperCase()}`,
       billingCycle: cycle,
       seatsIncluded: tenant.seatLimitOverride ?? planSpec.seatLimit,
       baseAmount: gstBreakdown.baseAmount,
@@ -1996,18 +1996,18 @@ export class SuperAdminService implements OnModuleInit {
       greetingNote:
         dto.greetingNote?.trim() ||
         (dto.grantMode === 'complimentary_grant'
-          ? `Complimentary ${planSpec.name} license granted by Leadsetu HQ.`
+          ? `Complimentary ${planSpec.name} license granted by DialMint HQ.`
           : `Thank you for upgrading ${tenant.name} to ${planSpec.name}.`),
       buyerCompany: tenant.name,
       buyerGstin: tenant.gstin || '',
       buyerState,
       buyerAddress: tenant.address || tenant.city || 'India',
       buyerEmail: tenant.email || '',
-      sellerCompany: 'Leadsetu Technologies (Anujalite Tech Pvt. Ltd.)',
+      sellerCompany: 'DialMint Technologies (Anujalite Tech Pvt. Ltd.)',
       sellerGstin: '07AABCL4821K1Z5',
       sellerAddress:
         'Tower B, 7th Floor, Sector 62, Noida Electronic City, UP – 201309, India',
-      sellerEmail: 'billing@leadsetu.in',
+      sellerEmail: 'billing@dialmint.in',
     };
 
     tenant.plan = dto.plan;
@@ -2472,7 +2472,7 @@ export class SuperAdminService implements OnModuleInit {
         );
       }
       return {
-        filename: `Leadsetu-Platform-TDS-Reconciliation-${monthTag}.csv`,
+        filename: `DialMint-Platform-TDS-Reconciliation-${monthTag}.csv`,
         contentType: 'text/csv; charset=utf-8',
         csv: csvRows.join('\n'),
       };
@@ -2527,7 +2527,7 @@ export class SuperAdminService implements OnModuleInit {
     }
 
     return {
-      filename: `Leadsetu-GSTR1-Outward-Supplies-${monthTag}.csv`,
+      filename: `DialMint-GSTR1-Outward-Supplies-${monthTag}.csv`,
       contentType: 'text/csv; charset=utf-8',
       csv: csvRows.join('\n'),
     };
@@ -2600,7 +2600,7 @@ export class SuperAdminService implements OnModuleInit {
           name: u.name,
           email: u.email,
           phone: u.phone || '',
-          territory: u.territory || 'Leadsetu HQ Authority',
+          territory: u.territory || 'DialMint HQ Authority',
           isActive: u.isActive,
           lastLoginAt: u.lastLoginAt ? new Date(u.lastLoginAt).toISOString() : null,
           createdAt: raw.createdAt ? new Date(raw.createdAt).toISOString() : null,
@@ -2644,7 +2644,7 @@ export class SuperAdminService implements OnModuleInit {
       departmentPreset: 'hq',
       permissions: ['*'],
       isActive: true,
-      territory: dto.territory?.trim() || 'Leadsetu HQ Authority',
+      territory: dto.territory?.trim() || 'DialMint HQ Authority',
       invitedBy: new Types.ObjectId(actor.userId),
     });
 
@@ -2843,7 +2843,7 @@ export class SuperAdminService implements OnModuleInit {
     });
 
     return {
-      filename: `Leadsetu-DPDP-Backup-${tenant.accountId || tenantId}-${new Date().toISOString().slice(0, 10)}.json`,
+      filename: `DialMint-DPDP-Backup-${tenant.accountId || tenantId}-${new Date().toISOString().slice(0, 10)}.json`,
       payload: exportPayload,
     };
   }
@@ -3117,11 +3117,11 @@ export class SuperAdminService implements OnModuleInit {
         buyerState: tenant.state || 'Uttar Pradesh (09)',
         buyerAddress: tenant.address || tenant.city || 'India',
         buyerEmail: tenant.email || '',
-        sellerCompany: 'Leadsetu Technologies (Anujalite Tech Pvt. Ltd.)',
+        sellerCompany: 'DialMint Technologies (Anujalite Tech Pvt. Ltd.)',
         sellerGstin: '07AABCL4821K1Z5',
         sellerAddress:
           'Tower B, 7th Floor, Sector 62, Noida Electronic City, UP – 201309, India',
-        sellerEmail: 'billing@leadsetu.in',
+        sellerEmail: 'billing@dialmint.in',
         issuedByEmail: actor.email,
       };
       tenant.subscriptionInvoices = [addonInv, ...(tenant.subscriptionInvoices || [])];
@@ -3737,7 +3737,7 @@ export class SuperAdminService implements OnModuleInit {
     };
   }
 
-  // ─── Leadsetu Built-In WhatsApp Provider Vault ───────────────────────────
+  // ─── DialMint Built-In WhatsApp Provider Vault ───────────────────────────
 
   private resolveEffectiveProvider(
     cfgDoc: PlatformConfigDocument,
@@ -3916,7 +3916,7 @@ export class SuperAdminService implements OnModuleInit {
     await this.recordAudit(actor, {
       action: 'platform.whatsapp_provider_updated',
       severity: 'info',
-      summary: `Updated Leadsetu WhatsApp Provider config (embeddedApp=${Boolean(next.metaAppId)}, managedSender=${next.managedSenderEnabled})`,
+      summary: `Updated DialMint WhatsApp Provider config (embeddedApp=${Boolean(next.metaAppId)}, managedSender=${next.managedSenderEnabled})`,
       ipAddress,
     });
 
@@ -3937,7 +3937,7 @@ export class SuperAdminService implements OnModuleInit {
 
     if (!phoneNumberId || !accessToken) {
       throw new BadRequestException(
-        'Managed Phone Number ID and Access Token are required to test the Leadsetu gateway.',
+        'Managed Phone Number ID and Access Token are required to test the DialMint gateway.',
       );
     }
 
@@ -4031,7 +4031,7 @@ export class SuperAdminService implements OnModuleInit {
     const existingUser = await this.userModel.findOne({ email: ownerEmail }).exec();
     if (existingUser) {
       throw new ConflictException(
-        `A Leadsetu user already exists for ${ownerEmail}.`,
+        `A DialMint user already exists for ${ownerEmail}.`,
       );
     }
 
@@ -4165,7 +4165,7 @@ export class SuperAdminService implements OnModuleInit {
     });
 
     const checklist = [
-      `1. Sign in at Leadsetu using ${owner.email} (Workspace #${tenant.accountId})`,
+      `1. Sign in at DialMint using ${owner.email} (Workspace #${tenant.accountId})`,
       `2. Configure WhatsApp Cloud & IndiaMART Pull Key inside Settings → Integrations`,
       `3. Set Seller 15-digit GSTIN in Invoices → CA GSTR-1 & TallyPrime Compliance`,
       `4. Add sales reps & territory routing rules in Settings → Lead Routing`,
@@ -4828,7 +4828,7 @@ export class SuperAdminService implements OnModuleInit {
         probes.push({
           connector: 'whatsapp_cloud',
           status: 'healthy',
-          detail: 'Using Leadsetu Managed Central WhatsApp Gateway.',
+          detail: 'Using DialMint Managed Central WhatsApp Gateway.',
           checkedAt: nowIso,
         });
       } else {
@@ -6573,13 +6573,13 @@ export class SuperAdminService implements OnModuleInit {
     const icsContent = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//Leadsetu Technologies//HQ Walkthrough Scheduler//EN',
+      'PRODID:-//DialMint Technologies//HQ Walkthrough Scheduler//EN',
       'BEGIN:VEVENT',
       `UID:${bookingRef}@leadsetu.in`,
       `DTSTAMP:${fmtIcs(new Date())}`,
       `DTSTART:${fmtIcs(startUtc)}`,
       `DTEND:${fmtIcs(endUtc)}`,
-      `SUMMARY:Leadsetu CRM Walkthrough - ${inquiry.company}`,
+      `SUMMARY:DialMint CRM Walkthrough - ${inquiry.company}`,
       `DESCRIPTION:Live executive demo (${inquiry.topic}) for ${inquiry.name} (${inquiry.company}). Ref: ${bookingRef}`,
       'LOCATION:Online Video / Phone (+91 8851520832)',
       'END:VEVENT',

@@ -454,7 +454,7 @@ export class PortalService {
       focusDocId: subject.focusDoc?._id.toString() || '',
       seller: {
         companyName: String(
-          tenantDoc?.companyName || tenantDoc?.name || 'Leadsetu B2B Workspace',
+          tenantDoc?.companyName || tenantDoc?.name || 'DialMint B2B Workspace',
         ),
         logoUrl: String(tenantDoc?.logoUrl || ''),
         city: String(tenantDoc?.city || 'New Delhi'),

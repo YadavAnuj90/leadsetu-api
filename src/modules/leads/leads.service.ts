@@ -756,9 +756,9 @@ export class LeadsService {
       : {
           aiScore: 0,
           aiLabel: 'Warm' as const,
-          aiInsight: 'SetuAI Lead Scoring disabled by Leadsetu HQ.',
-          aiSummary: 'SetuAI Lead Scoring disabled by Leadsetu HQ.',
-          aiNextAction: 'SetuAI Lead Scoring disabled by Leadsetu HQ.',
+          aiInsight: 'SetuAI Lead Scoring disabled by DialMint HQ.',
+          aiSummary: 'SetuAI Lead Scoring disabled by DialMint HQ.',
+          aiNextAction: 'SetuAI Lead Scoring disabled by DialMint HQ.',
           aiReasons: [] as string[],
           aiScoredAt: '',
           provider: 'disabled',
@@ -2169,7 +2169,7 @@ export class LeadsService {
     const estimatedValue = Number(payload?.estimatedValue ?? payload?.budget ?? 0) || 0;
 
     let assignedUserId = '';
-    let repEmail = 'webhook@leadsetu.in';
+    let repEmail = 'webhook@dialmint.in';
     let repName = 'Sales Rep';
     let strategyUsed = 'round_robin';
     let routingReason = 'Assigned via workspace Round-Robin';

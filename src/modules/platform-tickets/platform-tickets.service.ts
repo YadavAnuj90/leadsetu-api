@@ -127,7 +127,7 @@ export class PlatformTicketsService {
       actor.role !== 'super_admin'
     ) {
       throw new ForbiddenException(
-        'Only Workspace Owners or Company Admins can raise Leadsetu HQ platform tickets.',
+        'Only Workspace Owners or Company Admins can raise DialMint HQ platform tickets.',
       );
     }
     return actor;
@@ -232,7 +232,7 @@ export class PlatformTicketsService {
         authorId: Types.ObjectId.isValid(params.authorUserId)
           ? new Types.ObjectId(params.authorUserId)
           : params.authorUserId,
-        authorName: params.authorName || 'Leadsetu HQ',
+        authorName: params.authorName || 'DialMint HQ',
         entityType: 'platform_ticket',
         entityId: ticket._id.toString(),
         entityLabel: ticket.ticketNumber,
@@ -326,9 +326,9 @@ export class PlatformTicketsService {
       comments: [
         {
           id: `pc-${Date.now()}-${randomBytes(2).toString('hex')}`,
-          authorName: 'Leadsetu HQ Triage',
+          authorName: 'DialMint HQ Triage',
           authorRole: 'system',
-          message: `Ticket ${ticketNumber} logged and routed to Leadsetu Super Admin engineering queue.`,
+          message: `Ticket ${ticketNumber} logged and routed to DialMint Super Admin engineering queue.`,
           createdAt: nowIso,
         },
       ],
@@ -513,7 +513,7 @@ export class PlatformTicketsService {
       doc.status = dto.status;
       if (dto.status === 'resolved' || dto.status === 'closed') {
         doc.resolvedAt = nowIso;
-        doc.resolvedByName = actor.name || 'Leadsetu HQ';
+        doc.resolvedByName = actor.name || 'DialMint HQ';
       } else {
         doc.resolvedAt = '';
       }
@@ -523,7 +523,7 @@ export class PlatformTicketsService {
     if (dto.replyMessage?.trim()) {
       nextComments.push({
         id: `pc-${Date.now()}-${randomBytes(2).toString('hex')}`,
-        authorName: actor.name || 'Leadsetu Super Admin',
+        authorName: actor.name || 'DialMint Super Admin',
         authorRole: 'super_admin',
         message: dto.replyMessage.trim(),
         createdAt: nowIso,
@@ -531,7 +531,7 @@ export class PlatformTicketsService {
     } else if (dto.status && dto.status !== prevStatus) {
       nextComments.push({
         id: `pc-${Date.now()}-${randomBytes(2).toString('hex')}`,
-        authorName: actor.name || 'Leadsetu Super Admin',
+        authorName: actor.name || 'DialMint Super Admin',
         authorRole: 'system',
         message: `Ticket status updated from ${prevStatus.toUpperCase()} to ${dto.status.toUpperCase()}${
           dto.resolutionSummary?.trim() ? ` — ${dto.resolutionSummary.trim()}` : ''
@@ -555,11 +555,11 @@ export class PlatformTicketsService {
       const excerpt =
         dto.replyMessage?.trim() ||
         doc.resolutionSummary ||
-        `Leadsetu HQ updated your ticket "${doc.subject}" to ${statusText}.`;
+        `DialMint HQ updated your ticket "${doc.subject}" to ${statusText}.`;
 
       await this.notifyWorkspaceAdminsOfUpdate(doc, {
         authorUserId: actor.userId,
-        authorName: actor.name || 'Leadsetu HQ',
+        authorName: actor.name || 'DialMint HQ',
         title,
         excerpt,
         status: doc.status,

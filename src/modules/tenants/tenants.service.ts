@@ -81,11 +81,11 @@ export const PLAN_CATALOG: Record<'starter' | 'growth' | 'enterprise', PlanSpec>
 };
 
 const LEADSETU_SELLER = {
-  sellerCompany: 'Leadsetu Technologies (Anujalite Tech Pvt. Ltd.)',
+  sellerCompany: 'DialMint Technologies (Anujalite Tech Pvt. Ltd.)',
   sellerGstin: '07AABCL4821K1Z5',
   sellerAddress:
     'Tower B, 7th Floor, Sector 62, Noida Electronic City, UP – 201309, India',
-  sellerEmail: 'billing@leadsetu.in',
+  sellerEmail: 'billing@dialmint.in',
 };
 
 @Injectable()
@@ -170,8 +170,8 @@ export class TenantsService {
       params.paymentReference?.trim() ||
       `LSPAY-${randomBytes(3).toString('hex').toUpperCase()}`;
 
-    const recipientLabel = tenant.companyName?.trim() || 'Leadsetu Workspace';
-    const defaultGreeting = `Dear ${recipientLabel} Team, thank you for choosing Leadsetu to bridge every B2B lead, deal, and GST workflow! Your ${spec.name} is active with 18% GST Input Tax Credit eligibility. Warm regards, Team Leadsetu (New Delhi).`;
+    const recipientLabel = tenant.companyName?.trim() || 'DialMint Workspace';
+    const defaultGreeting = `Dear ${recipientLabel} Team, thank you for choosing DialMint to bridge every B2B lead, deal, and GST workflow! Your ${spec.name} is active with 18% GST Input Tax Credit eligibility. Warm regards, Team DialMint (New Delhi).`;
 
     return {
       id: `sub-${Date.now()}-${randomBytes(2).toString('hex')}`,
@@ -346,12 +346,12 @@ export class TenantsService {
     if (dto.companyName !== undefined) {
       const nextCompany = dto.companyName.trim();
       tenant.companyName = nextCompany;
-      tenant.name = nextCompany || 'Leadsetu Workspace';
+      tenant.name = nextCompany || 'DialMint Workspace';
     } else if (dto.name !== undefined) {
       const nextName = dto.name.trim();
-      if (!nextName || nextName === 'Leadsetu Workspace') {
+      if (!nextName || nextName === 'DialMint Workspace') {
         tenant.companyName = '';
-        tenant.name = 'Leadsetu Workspace';
+        tenant.name = 'DialMint Workspace';
       } else {
         tenant.companyName = nextName;
         tenant.name = nextName;

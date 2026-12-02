@@ -291,13 +291,13 @@ export class AuthService {
     if (platformConfig?.maintenanceMode) {
       throw new ServiceUnavailableException(
         platformConfig.maintenanceBanner ||
-          'Leadsetu Cloud is undergoing maintenance. Please try again shortly.',
+          'DialMint Cloud is undergoing maintenance. Please try again shortly.',
       );
     }
 
     if (platformConfig && platformConfig.allowNewSignups === false) {
       throw new ForbiddenException(
-        'New workspace registrations are temporarily paused by Leadsetu HQ.',
+        'New workspace registrations are temporarily paused by DialMint HQ.',
       );
     }
 
@@ -335,7 +335,7 @@ export class AuthService {
           resourceType: 'image',
         })
       : '';
-    const workspaceTitle = cleanCompanyName || 'Leadsetu Workspace';
+    const workspaceTitle = cleanCompanyName || 'DialMint Workspace';
     const businessMode = normalizeBusinessMode(input.businessMode);
     const tenant = await this.tenantModel.create({
       name: workspaceTitle,
@@ -391,14 +391,14 @@ export class AuthService {
     if (platformConfig?.maintenanceMode && user.role !== 'super_admin') {
       throw new ServiceUnavailableException(
         platformConfig.maintenanceBanner ||
-          'Leadsetu Cloud is currently in maintenance mode.',
+          'DialMint Cloud is currently in maintenance mode.',
       );
     }
 
     let tenant = await this.tenantModel.findById(user.tenantId).exec();
     if (!tenant) {
       tenant = await this.tenantModel.create({
-        name: 'Leadsetu Workspace',
+        name: 'DialMint Workspace',
         companyName: '',
         slug: this.generateSlug('workspace'),
         plan: 'growth',
@@ -419,7 +419,7 @@ export class AuthService {
           ? ` Reason: ${tenant.securityPolicy.suspensionReason}`
           : '';
         throw new ForbiddenException(
-          `This workspace has been suspended by Leadsetu HQ.${reason} Please contact billing@leadsetu.in.`,
+          `This workspace has been suspended by DialMint HQ.${reason} Please contact billing@dialmint.in.`,
         );
       }
       if (clientIp && !isIpAllowed(clientIp, tenant.securityPolicy?.ipAllowlist)) {
@@ -486,7 +486,7 @@ export class AuthService {
         throw new ForbiddenException('This workspace is queued for DPDP erasure.');
       }
       if (tenant.status === 'suspended') {
-        throw new ForbiddenException('This workspace has been suspended by Leadsetu HQ.');
+        throw new ForbiddenException('This workspace has been suspended by DialMint HQ.');
       }
       if ((payload.tsv ?? 1) < (tenant.sessionVersion ?? 1)) {
         throw new UnauthorizedException('All workspace sessions were revoked by security admin.');
@@ -626,7 +626,7 @@ export class AuthService {
         throw new ForbiddenException('This workspace is queued for DPDP erasure.');
       }
       if (tenant.status === 'suspended') {
-        throw new ForbiddenException('This workspace has been suspended by Leadsetu HQ.');
+        throw new ForbiddenException('This workspace has been suspended by DialMint HQ.');
       }
       if (clientIp && !isIpAllowed(clientIp, tenant.securityPolicy?.ipAllowlist)) {
         throw new ForbiddenException(
@@ -715,7 +715,7 @@ export class AuthService {
       role: user.role,
       territory: user.territory || '',
       inviteStatus: user.inviteStatus || 'pending',
-      workspaceName: companyName || 'Leadsetu CRM',
+      workspaceName: companyName || 'DialMint CRM',
       companyName,
       logoUrl: tenant.logoUrl || '',
       invitedByDisplay,
@@ -946,7 +946,7 @@ export class AuthService {
     const baseUrl = this.resolveFrontendResetBaseUrl(originHint);
     const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
     const workspaceName =
-      (tenant.companyName || '').trim() || tenant.name || 'Leadsetu CRM';
+      (tenant.companyName || '').trim() || tenant.name || 'DialMint CRM';
 
     const emailResult = await dispatchPasswordResetEmail({
       toEmail: user.email,
@@ -996,7 +996,7 @@ export class AuthService {
 
     const tenant = await this.tenantModel.findById(user.tenantId).exec();
     const workspaceName =
-      (tenant?.companyName || '').trim() || tenant?.name || 'Leadsetu CRM';
+      (tenant?.companyName || '').trim() || tenant?.name || 'DialMint CRM';
 
     return {
       valid: true,
@@ -1325,7 +1325,7 @@ export class AuthService {
     const otpauthUri = buildOtpAuthUri({
       secret,
       accountEmail: user.email,
-      issuer: 'Leadsetu CRM',
+      issuer: 'DialMint CRM',
     });
     const qrDataUrl = await generateTotpQrDataUrl(otpauthUri);
 
