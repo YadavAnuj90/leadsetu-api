@@ -1,7 +1,10 @@
 import { Logger, OnModuleInit } from '@nestjs/common';
 import {
+  ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
@@ -11,8 +14,18 @@ import { InboxService } from './inbox.service';
 export type InboxRealtimeEventType =
   | 'message.inbound'
   | 'message.outbound'
+  | 'message.whisper'
   | 'message.status'
   | 'conversation.updated';
+
+interface ThreadPresenceEntry {
+  tenantId: string;
+  userId: string;
+  userName: string;
+  conversationId: string;
+  isTyping: boolean;
+  updatedAt: number;
+}
 
 function tenantRoom(tenantId: string): string {
   return `tenant:${tenantId}`;
@@ -32,6 +45,7 @@ export class InboxGateway
   server!: Server;
 
   private readonly logger = new Logger(InboxGateway.name);
+  private readonly threadPresence = new Map<string, ThreadPresenceEntry>();
 
   constructor(private readonly inboxService: InboxService) {}
 
@@ -67,10 +81,14 @@ export class InboxGateway
         return;
       }
       const auth = await this.inboxService.verifyAuth(`Bearer ${token}`);
-      (client.data as { tenantId?: string; userId?: string }).tenantId =
-        auth.tenantId;
-      (client.data as { tenantId?: string; userId?: string }).userId =
-        auth.userId;
+      const socketData = client.data as {
+        tenantId?: string;
+        userId?: string;
+        userName?: string;
+      };
+      socketData.tenantId = auth.tenantId;
+      socketData.userId = auth.userId;
+      socketData.userName = auth.name || auth.email;
 
       await client.join(tenantRoom(auth.tenantId));
       client.emit('inbox:connected', {
@@ -83,8 +101,118 @@ export class InboxGateway
     }
   }
 
-  handleDisconnect(_client: Socket) {
-    // Room cleanup is handled automatically by Socket.IO
+  handleDisconnect(client: Socket) {
+    const existing = this.threadPresence.get(client.id);
+    if (existing) {
+      this.threadPresence.delete(client.id);
+      this.broadcastThreadPresence(existing.tenantId, existing.conversationId);
+    }
+  }
+
+  private broadcastThreadPresence(tenantId: string, conversationId: string) {
+    try {
+      if (!this.server || !tenantId || !conversationId) return;
+      const now = Date.now();
+      const byUser = new Map<
+        string,
+        { userId: string; name: string; isTyping: boolean }
+      >();
+
+      for (const entry of this.threadPresence.values()) {
+        if (
+          entry.tenantId !== tenantId ||
+          entry.conversationId !== conversationId
+        ) {
+          continue;
+        }
+        const typingFresh = entry.isTyping && now - entry.updatedAt < 15000;
+        const prev = byUser.get(entry.userId);
+        byUser.set(entry.userId, {
+          userId: entry.userId,
+          name: entry.userName,
+          isTyping: Boolean(prev?.isTyping || typingFresh),
+        });
+      }
+
+      this.server.to(tenantRoom(tenantId)).emit('inbox:thread_presence', {
+        conversationId,
+        viewers: Array.from(byUser.values()),
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      // ignore socket presence broadcast errors
+    }
+  }
+
+  @SubscribeMessage('inbox:join_thread')
+  handleJoinThread(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string },
+  ) {
+    const socketData = client.data as {
+      tenantId?: string;
+      userId?: string;
+      userName?: string;
+    };
+    const conversationId = String(body?.conversationId || '').trim();
+    if (!socketData.tenantId || !socketData.userId || !conversationId) return;
+
+    const prev = this.threadPresence.get(client.id);
+    if (prev && prev.conversationId !== conversationId) {
+      this.threadPresence.delete(client.id);
+      this.broadcastThreadPresence(prev.tenantId, prev.conversationId);
+    }
+
+    this.threadPresence.set(client.id, {
+      tenantId: socketData.tenantId,
+      userId: socketData.userId,
+      userName: socketData.userName || 'Teammate',
+      conversationId,
+      isTyping: false,
+      updatedAt: Date.now(),
+    });
+    this.broadcastThreadPresence(socketData.tenantId, conversationId);
+  }
+
+  @SubscribeMessage('inbox:leave_thread')
+  handleLeaveThread(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body?: { conversationId?: string },
+  ) {
+    const existing = this.threadPresence.get(client.id);
+    if (!existing) return;
+    if (
+      body?.conversationId &&
+      existing.conversationId !== body.conversationId
+    ) {
+      return;
+    }
+    this.threadPresence.delete(client.id);
+    this.broadcastThreadPresence(existing.tenantId, existing.conversationId);
+  }
+
+  @SubscribeMessage('inbox:typing')
+  handleTyping(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string; isTyping?: boolean },
+  ) {
+    const socketData = client.data as {
+      tenantId?: string;
+      userId?: string;
+      userName?: string;
+    };
+    const conversationId = String(body?.conversationId || '').trim();
+    if (!socketData.tenantId || !socketData.userId || !conversationId) return;
+
+    this.threadPresence.set(client.id, {
+      tenantId: socketData.tenantId,
+      userId: socketData.userId,
+      userName: socketData.userName || 'Teammate',
+      conversationId,
+      isTyping: Boolean(body?.isTyping),
+      updatedAt: Date.now(),
+    });
+    this.broadcastThreadPresence(socketData.tenantId, conversationId);
   }
 
   broadcastConversationUpdate(

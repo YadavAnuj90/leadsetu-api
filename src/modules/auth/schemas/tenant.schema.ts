@@ -29,8 +29,23 @@ export class TenantQuotas {
   @Prop({ type: Number, default: 0 })
   addonAiCalls?: number;
 
+  /** Bucket B: Prepaid rollover Top-Up AI Coins (persists across monthly plan renewals). */
+  @Prop({ type: Number, default: 0 })
+  aiWalletCoins?: number;
+
   @Prop({ type: Number, default: 0 })
   addonWhatsapp?: number;
+
+  @Prop({ type: Array, default: [] })
+  aiCoinLedger?: Array<{
+    id: string;
+    action: string;
+    coins: number;
+    source: 'plan' | 'wallet' | 'topup' | 'grant';
+    detail?: string;
+    userId?: string;
+    createdAt: string;
+  }>;
 
   @Prop({ trim: true, default: '' })
   lastMeterResetAt?: string;
@@ -511,6 +526,10 @@ export class Tenant {
   @Prop({ default: 'trial', enum: ['trial', 'active', 'suspended'] })
   status!: 'trial' | 'active' | 'suspended';
 
+  /** False right after fresh signup until Owner activates a paid plan (no free Growth trial by default). */
+  @Prop({ type: Boolean, default: true })
+  hasPaidPlan?: boolean;
+
   /** Distinguishes DialMint HQ internal system tenant from customer workspaces. */
   @Prop({ type: Boolean, default: false })
   isPlatformHq?: boolean;
@@ -557,6 +576,10 @@ export class Tenant {
   @Prop({ type: Object, default: () => ({}) })
   aiSalesAgentPolicy?: Record<string, unknown>;
 
+  /** Consent-First AI Coin Controls & Background Automation Toggles (Default OFF). */
+  @Prop({ type: Object, default: () => ({}) })
+  aiControlPolicy?: Record<string, unknown>;
+
   /** Multi-step Interactive WhatsApp Button & List Menu Bot Flow Config. */
   @Prop({ type: Object, default: () => ({}) })
   whatsappBotFlow?: Record<string, unknown>;
@@ -567,6 +590,14 @@ export class Tenant {
     enum: ['b2b', 'msme', 'b2c', 'hybrid', 'bpo', 'education'],
   })
   businessMode?: 'b2b' | 'msme' | 'b2c' | 'hybrid' | 'bpo' | 'education';
+
+  /** Self-reported team headcount bracket during onboarding (e.g. "2-5", "6-15"). */
+  @Prop({ trim: true, default: '' })
+  teamSize?: string;
+
+  /** False right after fresh signup until user finishes the Step-2 onboarding profile page. */
+  @Prop({ type: Boolean, default: true })
+  onboardingCompleted?: boolean;
 
   /** Sidebar module keys hidden for this workspace segment unless re-enabled. */
   @Prop({ type: [String], default: [] })
@@ -587,6 +618,38 @@ export class Tenant {
   /** Per-tenant IndiaMART Pull API (CRM Key v2) & Speed-to-Lead SLA config. */
   @Prop({ type: IndiaMartPullConfigSchema, default: () => ({}) })
   indiamartPull?: IndiaMartPullConfig;
+
+  /** Pluggable Path-2 Cloud Telephony Bridge config (Exotel / Tata Tele / Twilio). */
+  @Prop({ type: Object, default: () => ({}) })
+  cloudTelephony?: {
+    provider?: 'exotel' | 'tata_tele' | 'twilio';
+    enabled?: boolean;
+    accountSid?: string;
+    subdomain?: string;
+    callerId?: string;
+    defaultAgentPhone?: string;
+    apiKeyEncrypted?: string;
+    apiKeyMask?: string;
+    apiTokenEncrypted?: string;
+    apiTokenMask?: string;
+    lastCallAt?: string;
+  };
+
+  /** Workspace Calling Hours, Working Days & Holiday Guardrails (IST). */
+  @Prop({ type: Object, default: () => ({}) })
+  callingSchedule?: {
+    enabled?: boolean;
+    timezone?: string;
+    startHour?: string;
+    endHour?: string;
+    workingDays?: number[];
+    blockHolidays?: boolean;
+    applyToDialer?: boolean;
+    applyToCampaigns?: boolean;
+    holidays?: Array<{ date: string; name: string }>;
+    updatedAt?: string;
+    updatedByEmail?: string;
+  };
 
   /** Omnichannel Capture Connectors: Meta Lead Ads, Justdial, TradeIndia & Embeddable Booking Scheduler. */
   @Prop({ type: Object, default: () => ({}) })

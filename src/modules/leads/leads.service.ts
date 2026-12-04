@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -19,6 +20,7 @@ import {
 } from './schemas/lead.schema';
 import { AuditService } from '../audit/audit.module';
 import {
+  FREE_SANDBOX_MAX_LEADS,
   maskPhoneNumber,
   normalizeIndianPhone,
   resolveOwnerScopeFilter,
@@ -747,9 +749,26 @@ export class LeadsService {
     const eff = this.superAdminService
       ? await this.superAdminService.getTenantEffectiveState(auth.tenantId).catch(() => null)
       : null;
-    const aiEnabled = eff?.effectiveFeatures?.aiScoring ?? true;
-    if (aiEnabled) {
-      await this.superAdminService?.consumeTenantQuota(auth.tenantId, 'ai', 1);
+
+    if (eff?.isTrialSandbox && eff?.hasPaidPlan === false) {
+      const currentLeadCount = await this.leadModel
+        .countDocuments({ tenantId: new Types.ObjectId(auth.tenantId) })
+        .exec();
+      if (currentLeadCount >= FREE_SANDBOX_MAX_LEADS) {
+        throw new ForbiddenException(
+          `12-Day Free Sandbox limit reached (${FREE_SANDBOX_MAX_LEADS} CRM leads). Choose Starter (₹999/mo) or Growth (₹2,399/mo) in Billing to add unlimited leads.`,
+        );
+      }
+    }
+
+    let aiEnabled = eff?.effectiveFeatures?.aiScoring ?? true;
+    if (aiEnabled && this.superAdminService) {
+      try {
+        await this.superAdminService.consumeTenantQuota(auth.tenantId, 'ai', 1);
+      } catch {
+        // Degrade gracefully when AI Coins run out so manual CRM lead capture keeps working
+        aiEnabled = false;
+      }
     }
     const ai = aiEnabled
       ? await this.evaluateLeadAiIntelligence(auth, dto)

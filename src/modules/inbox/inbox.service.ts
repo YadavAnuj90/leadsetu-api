@@ -39,6 +39,15 @@ import {
 import { SuperAdminService } from '../super-admin/super-admin.service';
 import { AiBridgeService } from '../ai-bridge/ai-bridge.service';
 import { MetaCapiService } from '../meta-capi/meta-capi.service';
+import {
+  computeTwoBucketAiBalance,
+  isLowSignalNoiseMessage,
+  normalizeAiControlPolicy,
+} from '../ai-bridge/ai-coin-policy.util';
+import {
+  dispatchMentionNotifications,
+  findMentionedUsers,
+} from '../../common/mentions/mention-notifications.util';
 import { Invoice, InvoiceDocument } from '../invoices/invoices.service';
 import { ProductItem } from '../products/products.module';
 import { Ticket, TicketDocument } from '../tickets/tickets.service';
@@ -225,6 +234,7 @@ export interface MetaTemplateSendInput {
 export interface SendInboxMessageInput {
   content?: string;
   isAiDrafted?: boolean;
+  isInternal?: boolean;
   templateId?: string;
   via?: 'inbox' | 'wa_me';
   logToTimeline?: boolean;
@@ -280,6 +290,7 @@ export class InboxService {
     eventType:
       | 'message.inbound'
       | 'message.outbound'
+      | 'message.whisper'
       | 'message.status'
       | 'conversation.updated',
   ) => void;
@@ -342,6 +353,7 @@ export class InboxService {
       eventType:
         | 'message.inbound'
         | 'message.outbound'
+        | 'message.whisper'
         | 'message.status'
         | 'conversation.updated',
     ) => void,
@@ -373,6 +385,7 @@ export class InboxService {
     eventType:
       | 'message.inbound'
       | 'message.outbound'
+      | 'message.whisper'
       | 'message.status'
       | 'conversation.updated',
   ) {
@@ -487,7 +500,9 @@ export class InboxService {
       adSourceUrl: doc.adSourceUrl || '',
       unreadCount: doc.unreadCount || 0,
       lastInboundAt: doc.lastInboundAt || '',
-      lastMessage: lastMsg?.content || '',
+      lastMessage: lastMsg?.isInternalWhisper
+        ? `🔒 Note: ${lastMsg.content}`
+        : lastMsg?.content || '',
       lastMessageAt:
         lastMsg?.createdAt ||
         (raw.updatedAt
@@ -2211,6 +2226,7 @@ export class InboxService {
     estimatedValue?: number;
     messageBody: string;
     metaTemplateName?: string;
+    metaTemplateBodyParams?: string[];
     languageCode?: string;
     sendMode?: 'text' | 'meta_template';
     attachment?: ChatAttachment;
@@ -2399,12 +2415,21 @@ export class InboxService {
         params.sendMode === 'meta_template' &&
         params.metaTemplateName?.trim()
       ) {
-        const bodyParams: string[] = [];
-        if (/\{\{\s*(name|buyer_name)\s*\}\}/i.test(params.messageBody)) {
-          bodyParams.push(params.contactName || 'Buyer');
-        }
-        if (/\{\{\s*company\s*\}\}/i.test(params.messageBody)) {
-          bodyParams.push(params.company || 'your company');
+        let bodyParams: string[] = [];
+        if (
+          Array.isArray(params.metaTemplateBodyParams) &&
+          params.metaTemplateBodyParams.length > 0
+        ) {
+          bodyParams = params.metaTemplateBodyParams.map((tplParam) =>
+            renderTemplateBody(String(tplParam || ''), vars).rendered.trim(),
+          );
+        } else {
+          if (/\{\{\s*(name|buyer_name)\s*\}\}/i.test(params.messageBody)) {
+            bodyParams.push(params.contactName || 'Buyer');
+          }
+          if (/\{\{\s*company\s*\}\}/i.test(params.messageBody)) {
+            bodyParams.push(params.company || 'your company');
+          }
         }
         metaResult = await this.metaWhatsAppService.sendApprovedTemplate({
           phoneNumberId: runtime.phoneNumberId,
@@ -3016,6 +3041,61 @@ export class InboxService {
     return this.toDto(doc, maskPhones);
   }
 
+  async listMentionCandidates(auth: InboxAuthContext) {
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const users = await this.userModel
+      .find({ tenantId: tenantOid, isActive: { $ne: false } })
+      .select('_id name role email')
+      .sort({ name: 1 })
+      .lean()
+      .exec();
+
+    return users.map((u) => {
+      const fullName = String(u.name || u.email || 'Teammate').trim();
+      const handle = fullName
+        .split(/\s+/)[0]
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+      return {
+        id: String(u._id),
+        name: fullName,
+        role: String(u.role || 'agent'),
+        handle: handle || 'rep',
+      };
+    });
+  }
+
+  private async tryAutoTranscribeAudio(params: {
+    tenantId: string;
+    userId: string;
+    audioUrl?: string;
+    audioDataUrl?: string;
+    buyerName?: string;
+    triggerSource?: 'manual' | 'auto';
+  }): Promise<string> {
+    if (!this.aiBridge) return '';
+    if (!params.audioUrl && !params.audioDataUrl) return '';
+    try {
+      const result = await this.aiBridge.processWhatsappCallAudio({
+        tenantId: params.tenantId,
+        userId: params.userId,
+        triggerSource: params.triggerSource || 'manual',
+        context: {
+          recordingUrl:
+            params.audioUrl && /^https?:\/\//i.test(params.audioUrl)
+              ? params.audioUrl
+              : undefined,
+          audioDataUrl: params.audioDataUrl,
+          buyerName: params.buyerName || 'Customer',
+          direction: 'inbound',
+        },
+      });
+      return String(result?.structured?.transcript || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
   async sendMessage(
     auth: InboxAuthContext,
     id: string,
@@ -3040,6 +3120,70 @@ export class InboxService {
       })
       .exec();
     if (!doc) throw new NotFoundException('Conversation not found.');
+
+    if (body.isInternal) {
+      const whisperText = String(body.content || '').trim();
+      if (!whisperText) {
+        throw new BadRequestException('Whisper note text is required.');
+      }
+      const nativeDb = this.convModel.db.db;
+      const matchedUsers = nativeDb
+        ? await findMentionedUsers(
+            nativeDb,
+            auth.tenantId,
+            whisperText,
+            auth.userId,
+          )
+        : [];
+      const nowIso = new Date().toISOString();
+      const whisperMsg: ChatMessage = {
+        id: randomBytes(6).toString('hex'),
+        direction: 'outbound',
+        content: whisperText,
+        senderName: auth.name,
+        status: 'read',
+        deliveryProvider: 'crm_local',
+        via: 'inbox',
+        isInternalWhisper: true,
+        ...(matchedUsers.length > 0 ? { mentions: matchedUsers } : {}),
+        createdAt: nowIso,
+      };
+      doc.messages = [...(doc.messages || []), whisperMsg];
+      doc.markModified('messages');
+      await doc.save();
+
+      if (nativeDb) {
+        await dispatchMentionNotifications({
+          db: nativeDb,
+          tenantId: auth.tenantId,
+          authorUserId: auth.userId,
+          authorName: auth.name,
+          entityType: 'inbox',
+          entityId: doc._id.toString(),
+          entityLabel: doc.contactName || doc.company || doc.phone || 'Inbox Thread',
+          noteText: whisperText,
+          activityId: whisperMsg.id,
+        }).catch(() => 0);
+      }
+
+      if (body.logToTimeline !== false && doc.linkedEntityType && doc.linkedEntityId) {
+        const snippet =
+          whisperText.length > 200 ? `${whisperText.slice(0, 197)}...` : whisperText;
+        await this.appendWhatsAppTimelineToEntity(
+          auth.tenantId,
+          doc.linkedEntityType,
+          doc.linkedEntityId,
+          auth.name,
+          `Internal Team Whisper (${auth.name}): "${snippet}"`,
+        ).catch(() => false);
+      }
+
+      this.emitRealtimeConversationUpdate(doc, 'message.whisper');
+      const maskPhones = this.auditService
+        ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+        : false;
+      return this.toDto(doc, maskPhones);
+    }
 
     const snapshot =
       doc.linkedEntityType && doc.linkedEntityId
@@ -3068,6 +3212,68 @@ export class InboxService {
     doc.aiSuggestedReply = '';
     await doc.save();
     this.emitRealtimeConversationUpdate(doc, 'message.outbound');
+    const maskPhones = this.auditService
+      ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+      : false;
+    return this.toDto(doc, maskPhones);
+  }
+
+  async transcribeThreadMessage(
+    auth: InboxAuthContext,
+    id: string,
+    messageId: string,
+  ) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException('Conversation not found.');
+    }
+    const ownerScope = await resolveOwnerScopeFilter(this.convModel.db, auth);
+    const doc = await this.convModel
+      .findOne({
+        _id: new Types.ObjectId(id),
+        tenantId: new Types.ObjectId(auth.tenantId),
+        ...ownerScope,
+      })
+      .exec();
+    if (!doc) throw new NotFoundException('Conversation not found.');
+
+    const target = (doc.messages || []).find((m) => m.id === messageId);
+    if (!target || target.attachment?.type !== 'audio') {
+      throw new NotFoundException('Audio message not found in thread.');
+    }
+    if (target.transcript?.trim()) {
+      const maskPhones = this.auditService
+        ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
+        : false;
+      return this.toDto(doc, maskPhones);
+    }
+
+    const audioUrl = String(target.attachment.url || '').trim();
+    if (!audioUrl || audioUrl.startsWith('meta-media://')) {
+      throw new BadRequestException(
+        'Audio recording URL is not available for transcription yet.',
+      );
+    }
+
+    const transcript = await this.tryAutoTranscribeAudio({
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      audioUrl: audioUrl.startsWith('data:') ? undefined : audioUrl,
+      audioDataUrl: audioUrl.startsWith('data:') ? audioUrl : undefined,
+      buyerName: doc.contactName,
+    });
+    if (!transcript) {
+      throw new BadRequestException(
+        'Voice note could not be transcribed right now. Please try Voice-to-Quote AI or check AI credits.',
+      );
+    }
+
+    doc.messages = (doc.messages || []).map((m) =>
+      m.id === messageId ? { ...m, transcript } : m,
+    );
+    doc.markModified('messages');
+    await doc.save();
+    this.emitRealtimeConversationUpdate(doc, 'conversation.updated');
+
     const maskPhones = this.auditService
       ? await this.auditService.shouldMaskViewerPhones(auth.tenantId, auth.userId)
       : false;
@@ -4517,6 +4723,7 @@ export class InboxService {
       const userId = conv.ownerId?.toString() || 'system-webhook';
       const tenant = await this.tenantModel.findById(tenantId).lean().exec();
       const policy = normalizeAiAgentPolicy(tenant?.aiSalesAgentPolicy);
+      const aiControl = normalizeAiControlPolicy(tenant?.aiControlPolicy);
       if (policy.mode === 'off') {
         return;
       }
@@ -4526,6 +4733,24 @@ export class InboxService {
         [...(conv.messages || [])].reverse().find((m) => m.direction === 'inbound')
           ?.content ||
         '';
+
+      // Zero-cost gate: never trigger background AI on short acks / emojis / "ok" / "hi"
+      if (isLowSignalNoiseMessage(lastInboundText)) {
+        return;
+      }
+
+      const aiBalance = computeTwoBucketAiBalance({
+        plan: tenant?.plan,
+        quotas: tenant?.quotas,
+      });
+      const canSpendAutoAi =
+        aiBalance.totalCoinsRemaining > aiControl.autoPauseReserveCoins;
+      const allowAutoSummarize =
+        aiControl.autoSummarizeInbound && canSpendAutoAi;
+      const allowAutoAutopilot =
+        aiControl.autoAiAutopilot &&
+        policy.mode === 'autopilot' &&
+        canSpendAutoAi;
       const [ctx, activeKbDocs] = await Promise.all([
         this.buildConversationAiContext(tenantId, conv, {
           language: policy.language === 'auto' ? 'hinglish' : policy.language,
@@ -4628,28 +4853,34 @@ export class InboxService {
       };
 
       const skipLlmDraft = signals.discountExceedsCap || signals.frustrationDetected;
-      const [replyRes, sumRes] = await Promise.all([
-        this.aiBridge && !skipLlmDraft
-          ? this.aiBridge
-              .draftWhatsAppReply({
-                tenantId,
-                userId,
-                userRole: 'owner',
-                context: enrichedCtx,
-              })
-              .catch(() => null)
-          : Promise.resolve(null),
-        this.aiBridge
-          ? this.aiBridge
-              .summarizeConversation({
-                tenantId,
-                userId,
-                userRole: 'owner',
-                context: enrichedCtx,
-              })
-              .catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const shouldRunPaidAi = allowAutoSummarize || allowAutoAutopilot;
+      const [replyRes, sumRes] = shouldRunPaidAi
+        ? await Promise.all([
+            this.aiBridge && !skipLlmDraft
+              ? this.aiBridge
+                  .draftWhatsAppReply({
+                    tenantId,
+                    userId,
+                    userRole: 'owner',
+                    context: enrichedCtx,
+                    triggerSource: 'auto',
+                    mode: allowAutoAutopilot ? 'autopilot' : 'draft',
+                  })
+                  .catch(() => null)
+              : Promise.resolve(null),
+            this.aiBridge
+              ? this.aiBridge
+                  .summarizeConversation({
+                    tenantId,
+                    userId,
+                    userRole: 'owner',
+                    context: enrichedCtx,
+                    triggerSource: 'auto',
+                  })
+                  .catch(() => null)
+              : Promise.resolve(null),
+          ])
+        : [null, null];
 
       const finalReply = replyRes?.result?.trim() || fallbackReply;
       const finalSummary = sumRes?.result?.trim() || fallbackSummary;
@@ -4663,8 +4894,10 @@ export class InboxService {
       if (signals.data.city) {
         conv.city = signals.data.city;
       }
-      conv.aiSummary = finalSummary;
-      conv.aiSuggestedReply = finalReply;
+      if (shouldRunPaidAi) {
+        conv.aiSummary = finalSummary;
+        conv.aiSuggestedReply = finalReply;
+      }
       conv.markModified('aiQualifiedData');
 
       // Sync qualified buyer specs directly onto linked Lead when enabled
@@ -4732,7 +4965,7 @@ export class InboxService {
       const withinHours = !policy.businessHoursOnly || isWithinIstBusinessHours();
       if (
         !options?.skipAutopilotSend &&
-        policy.mode === 'autopilot' &&
+        allowAutoAutopilot &&
         !conv.aiAutopilotPaused &&
         !conv.whatsappOptOut &&
         withinHours
@@ -5144,6 +5377,7 @@ export class InboxService {
           const nowIso = new Date().toISOString();
 
           // Resolve inbound WhatsApp voice notes (`meta-media://<id>`) so reps can play & Whisper-transcribe directly
+          let autoTranscript = '';
           if (
             extracted.attachment?.type === 'audio' &&
             extracted.attachment.url.startsWith('meta-media://') &&
@@ -5179,6 +5413,30 @@ export class InboxService {
                     url: finalAudioUrl,
                     mimeType: downloaded.mimeType,
                   };
+                  // Consent-First Voice Guard: only auto-transcribe if Admin opted in, audio >~2s, and coins > reserve floor.
+                  const voiceControl = normalizeAiControlPolicy(tenant.aiControlPolicy);
+                  const voiceBalance = computeTwoBucketAiBalance({
+                    plan: tenant.plan,
+                    quotas: tenant.quotas,
+                  });
+                  const shouldAutoTranscribe =
+                    voiceControl.autoTranscribeVoiceNotes &&
+                    downloaded.dataUrl.length > 5000 &&
+                    voiceBalance.totalCoinsRemaining - 4 >=
+                      voiceControl.autoPauseReserveCoins;
+
+                  if (shouldAutoTranscribe) {
+                    autoTranscript = await this.tryAutoTranscribeAudio({
+                      tenantId: tenant._id.toString(),
+                      userId: tenant._id.toString(),
+                      audioUrl: /^https?:\/\//i.test(finalAudioUrl)
+                        ? finalAudioUrl
+                        : undefined,
+                      audioDataUrl: downloaded.dataUrl,
+                      buyerName: contactProfile || from,
+                      triggerSource: 'auto',
+                    });
+                  }
                 }
               }
             } catch {
@@ -5355,6 +5613,7 @@ export class InboxService {
             ...(extracted.attachment?.url
               ? { attachment: extracted.attachment }
               : {}),
+            ...(autoTranscript ? { transcript: autoTranscript } : {}),
             createdAt: nowIso,
           };
 

@@ -20,7 +20,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CreateTaskDto, UpdateTaskDto } from './dto/tasks.dto';
+import { CompleteAndNextTaskDto, CreateTaskDto, UpdateTaskDto } from './dto/tasks.dto';
 import { TasksService } from './tasks.service';
 
 @ApiTags('5. Tasks & Call Reminders')
@@ -46,6 +46,12 @@ export class TasksController {
     description: 'Filter tasks by priority',
   })
   @ApiQuery({
+    name: 'queue',
+    required: false,
+    enum: ['all', 'today', 'overdue'],
+    description: 'Focus follow-up queue filter',
+  })
+  @ApiQuery({
     name: 'search',
     required: false,
     description: 'Search by task title, buyer name, or company',
@@ -56,7 +62,8 @@ export class TasksController {
   })
   async findAll(
     @Headers('authorization') authorization: string | undefined,
-    @Query() query: { status?: string; priority?: string; search?: string },
+    @Query()
+    query: { status?: string; priority?: string; search?: string; queue?: string },
   ) {
     const auth = await this.tasksService.verifyAuth(authorization);
     return this.tasksService.findAll(auth, query);
@@ -95,6 +102,20 @@ export class TasksController {
   ) {
     const auth = await this.tasksService.verifyAuth(authorization);
     return this.tasksService.update(auth, id, dto);
+  }
+
+  @Post(':id/complete-and-next')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Mark task done and immediately schedule the next chained follow-up task',
+  })
+  async completeAndScheduleNext(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+    @Body() dto: CompleteAndNextTaskDto,
+  ) {
+    const auth = await this.tasksService.verifyAuth(authorization);
+    return this.tasksService.completeAndScheduleNext(auth, id, dto || {});
   }
 
   @Delete(':id')

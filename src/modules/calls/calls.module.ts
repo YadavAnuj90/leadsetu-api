@@ -20,6 +20,10 @@ import {
   CallTelemetrySample,
   CallTelemetrySampleSchema,
 } from './schemas/call-telemetry-sample.schema';
+import { ExotelTelephonyAdapter } from './telephony/exotel.adapter';
+import { TataTeleTelephonyAdapter } from './telephony/tata-tele.adapter';
+import { TelephonyAdapterRegistry } from './telephony/telephony-adapter.registry';
+import { TwilioTelephonyAdapter } from './telephony/twilio.adapter';
 
 @Module({
   imports: [
@@ -49,7 +53,14 @@ import {
     }),
   ],
   controllers: [CallsController],
-  providers: [CallsService, CallsGateway],
+  providers: [
+    CallsService,
+    CallsGateway,
+    ExotelTelephonyAdapter,
+    TataTeleTelephonyAdapter,
+    TwilioTelephonyAdapter,
+    TelephonyAdapterRegistry,
+  ],
   exports: [CallsService],
 })
 export class CallsModule {}

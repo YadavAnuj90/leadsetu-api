@@ -168,4 +168,66 @@ export class PowerDialOutcomeDto {
     default: true,
   })
   sendWhatsAppOnRnr?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['sim_mobile', 'whatsapp_voice', 'cloud_telephony'],
+    default: 'sim_mobile',
+    description: 'Transport used during progressive / power dial session',
+  })
+  callChannel?: 'sim_mobile' | 'whatsapp_voice' | 'cloud_telephony';
+}
+
+export class InitiateBridgeDialDto {
+  @ApiPropertyOptional({ description: 'Target Lead ID to dial via Cloud Telephony Bridge' })
+  leadId!: string;
+
+  @ApiPropertyOptional({ description: 'Optional override for Agent phone / SIP extension' })
+  agentPhone?: string;
+
+  @ApiPropertyOptional({ enum: ['exotel', 'tata_tele', 'twilio'] })
+  provider?: 'exotel' | 'tata_tele' | 'twilio';
+}
+
+export class UpdateCloudTelephonyConfigDto {
+  @ApiPropertyOptional({ enum: ['exotel', 'tata_tele', 'twilio'], default: 'exotel' })
+  provider!: 'exotel' | 'tata_tele' | 'twilio';
+
+  @ApiPropertyOptional({ default: false })
+  enabled!: boolean;
+
+  @ApiPropertyOptional()
+  accountSid?: string;
+
+  @ApiPropertyOptional()
+  subdomain?: string;
+
+  @ApiPropertyOptional()
+  callerId?: string;
+
+  @ApiPropertyOptional()
+  defaultAgentPhone?: string;
+
+  @ApiPropertyOptional()
+  apiKey?: string;
+
+  @ApiPropertyOptional()
+  apiToken?: string;
+}
+
+export class ClaimPowerQueueLeadDto {
+  @ApiPropertyOptional({ description: 'Lead ID to claim for progressive dialing' })
+  leadId!: string;
+
+  @ApiPropertyOptional({
+    description: 'Lock TTL in seconds before automatic release (default 300s)',
+    default: 300,
+  })
+  ttlSeconds?: number;
+}
+
+export class ReleasePowerQueueLeadDto {
+  @ApiPropertyOptional({
+    description: 'Optional Lead ID to unlock (if omitted, releases all locks held by this agent)',
+  })
+  leadId?: string;
 }

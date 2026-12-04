@@ -214,6 +214,9 @@ export class TenantsService {
       ? tenant.subscriptionInvoices
       : [];
     if (existing.length > 0) return existing;
+    if (tenant.hasPaidPlan === false && tenant.status !== 'active') {
+      return existing;
+    }
 
     const owner = await this.userModel
       .findOne({ tenantId: tenant._id, role: 'owner' })
@@ -222,13 +225,13 @@ export class TenantsService {
       tenant,
       owner?.email || fallbackEmail,
       {
-        plan: tenant.plan || 'growth',
+        plan: tenant.plan || 'starter',
         billingCycle: 'monthly',
         status: tenant.status === 'active' ? 'paid' : 'trial_complimentary',
         paymentMode:
           tenant.status === 'active'
             ? 'Razorpay UPI / NEFT'
-            : '14-Day Growth Activation',
+            : 'Workspace Activation',
         seq: 1,
       },
     );
@@ -252,12 +255,15 @@ export class TenantsService {
       slug: tenant.slug,
       plan: tenant.plan,
       status: tenant.status,
+      hasPaidPlan: tenant.hasPaidPlan ?? true,
       city: tenant.city || '',
       gstin: tenant.gstin || '',
       state: tenant.state || 'Delhi (07)',
       phone: tenant.phone || '',
       email: tenant.email || '',
       address: tenant.address || '',
+      teamSize: tenant.teamSize || '',
+      onboardingCompleted: tenant.onboardingCompleted ?? true,
       businessMode: normalizeBusinessMode(tenant.businessMode),
       hiddenNavModules: Array.isArray(tenant.hiddenNavModules)
         ? tenant.hiddenNavModules
@@ -521,6 +527,10 @@ export class TenantsService {
 
     tenant.plan = dto.plan;
     tenant.status = 'active';
+    tenant.hasPaidPlan = true;
+    tenant.trialEndsAt = new Date(
+      Date.now() + (billingCycle === 'annual' ? 365 : 30) * 86400000,
+    ).toISOString();
     tenant.subscriptionInvoices = [...existing, newInvoice];
     await tenant.save();
 

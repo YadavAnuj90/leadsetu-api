@@ -30,11 +30,22 @@ import {
 import { AuditService } from '../audit/audit.module';
 import { SuperAdminService } from '../super-admin/super-admin.service';
 import { resolveEffectiveRazorpayConfig } from '../super-admin/razorpay-config.util';
+import {
+  FREE_SANDBOX_MAX_SEATS,
+  resolveWorkspaceSubscriptionState,
+} from '../auth/identity.util';
 import { PLAN_CATALOG } from '../tenants/tenants.service';
+import {
+  AI_COIN_WEIGHTS,
+  computeTwoBucketAiBalance,
+  normalizeAiControlPolicy,
+  type AiControlPolicy,
+} from '../ai-bridge/ai-coin-policy.util';
 
 export type TopupPackId =
   | 'ai_1000'
-  | 'ai_5000'
+  | 'ai_3500'
+  | 'ai_10000'
   | 'wa_2500'
   | 'wa_10000'
   | 'wa_call_500'
@@ -60,29 +71,43 @@ export const TOPUP_PACK_CATALOG: Record<TopupPackId, TopupPackSpec> = {
   ai_1000: {
     id: 'ai_1000',
     resource: 'ai',
-    name: '+1,000 SetuAI Credits Pack',
+    name: '+1,000 AI Coins Pack (12-Mo Rollover)',
     description:
-      'Instant 1,000 AI calls for WhatsApp drafts, lead intent scoring & RAG copilot actions.',
+      'Prepaid Top-Up Wallet Coins (₹0.50/coin) used only after monthly plan coins finish. Never expires at month-end.',
     quantity: 1000,
-    unitLabel: 'AI Calls',
+    unitLabel: 'AI Coins',
     priceInr: 499,
     addonAiCalls: 1000,
     addonWhatsapp: 0,
     addonStorageMb: 0,
   },
-  ai_5000: {
-    id: 'ai_5000',
+  ai_3500: {
+    id: 'ai_3500',
     resource: 'ai',
-    name: '+5,000 SetuAI Scale Pack',
+    name: '+3,500 AI Coins Scale Pack',
     description:
-      'Best value bundle for active B2B teams running continuous AI lead scoring & workflows.',
-    quantity: 5000,
-    unitLabel: 'AI Calls',
-    priceInr: 1999,
-    addonAiCalls: 5000,
+      'Best value prepaid Coin Wallet recharge (₹0.43/coin) for voice transcripts, RFQs & Autopilot.',
+    quantity: 3500,
+    unitLabel: 'AI Coins',
+    priceInr: 1499,
+    addonAiCalls: 3500,
     addonWhatsapp: 0,
     addonStorageMb: 0,
     badge: 'Popular',
+  },
+  ai_10000: {
+    id: 'ai_10000',
+    resource: 'ai',
+    name: '+10,000 AI Coins Volume Pack',
+    description:
+      'High-volume Coin Wallet pack (₹0.35/coin, 12-month rollover) for busy inside-sales teams.',
+    quantity: 10000,
+    unitLabel: 'AI Coins',
+    priceInr: 3499,
+    addonAiCalls: 10000,
+    addonWhatsapp: 0,
+    addonStorageMb: 0,
+    badge: 'Best Value',
   },
   wa_2500: {
     id: 'wa_2500',
@@ -405,16 +430,7 @@ export class BillingService {
     }
 
     const spec = PLAN_CATALOG[tenant.plan || 'growth'] || PLAN_CATALOG.growth;
-    const trialEndsAt = String(tenant.trialEndsAt || '').trim();
-    const expiresMs = trialEndsAt ? Date.parse(trialEndsAt) : NaN;
-    const hasValidExpiry = Boolean(trialEndsAt) && Number.isFinite(expiresMs);
-    const daysUntilExpiry = hasValidExpiry
-      ? Math.ceil((expiresMs - Date.now()) / 86400000)
-      : null;
-    const planExpired =
-      !tenant.isPlatformHq &&
-      (tenant.status === 'suspended' ||
-        (hasValidExpiry && Date.now() > expiresMs));
+    const sub = resolveWorkspaceSubscriptionState(tenant);
     const [activeSeats, totalSeats] = await Promise.all([
       this.userModel
         .countDocuments({
@@ -429,6 +445,9 @@ export class BillingService {
 
     const rzp = await this.getRazorpayConfig();
     const invoices = [...(tenant.subscriptionInvoices || [])].reverse();
+    const resolvedSeatLimit =
+      tenant.seatLimitOverride ??
+      (sub.isTrialSandbox ? FREE_SANDBOX_MAX_SEATS : spec.seatLimit);
 
     return {
       tenant: {
@@ -440,21 +459,25 @@ export class BillingService {
         slug: tenant.slug,
         plan: tenant.plan,
         status: tenant.status,
+        hasPaidPlan: sub.hasPaidPlan,
+        isTrialSandbox: sub.isTrialSandbox,
+        isTrialActive: sub.isTrialActive,
+        requiresPayment: sub.requiresPayment,
         city: tenant.city || '',
         gstin: tenant.gstin || '',
         state: tenant.state || 'Delhi (07)',
         phone: tenant.phone || '',
         email: tenant.email || '',
         address: tenant.address || '',
-        trialEndsAt,
-        planExpired,
-        daysUntilExpiry,
+        trialEndsAt: sub.trialEndsAt,
+        planExpired: sub.planExpired,
+        daysUntilExpiry: sub.daysUntilExpiry,
         subscriptionInvoices: tenant.subscriptionInvoices || [],
       },
       usage: {
         activeSeats,
         totalSeats,
-        seatLimit: tenant.seatLimitOverride ?? spec.seatLimit,
+        seatLimit: resolvedSeatLimit,
         quotas: tenant.quotas || {},
       },
       seller: LEADSETU_SELLER,
@@ -695,9 +718,13 @@ export class BillingService {
       safeDocumentBytes(),
     ]);
 
+    const sub = resolveWorkspaceSubscriptionState(tenant);
     const seatLimit = Math.max(
       1,
-      tenant.seatLimitOverride ?? matrixSpec.seatLimit ?? PLAN_CATALOG[planKey]?.seatLimit ?? 12,
+      tenant.seatLimitOverride ??
+        (sub.isTrialSandbox
+          ? FREE_SANDBOX_MAX_SEATS
+          : (matrixSpec.seatLimit ?? PLAN_CATALOG[planKey]?.seatLimit ?? 12)),
     );
     const quotas = tenant.quotas || {
       maxMonthlyAiCalls: matrixSpec.maxMonthlyAiCalls,
@@ -712,13 +739,22 @@ export class BillingService {
       lastMeterResetAt: '',
     };
 
-    const aiAddonBalance = Math.max(0, Number(quotas.addonAiCalls || 0));
-    const aiLimit = Math.max(
+    const aiBalance = computeTwoBucketAiBalance({
+      plan: planKey,
+      quotas,
+    });
+    const aiControlPolicy = normalizeAiControlPolicy(tenant.aiControlPolicy);
+    const aiTotalPool = Math.max(
       1,
-      Number(quotas.maxMonthlyAiCalls ?? matrixSpec.maxMonthlyAiCalls ?? 2500),
+      aiBalance.planCoinsLimit + aiBalance.walletCoinsRemaining,
     );
-    const aiUsed = Math.max(0, Number(quotas.aiCallsUsed || 0));
-    const aiPct = Math.min(100, Math.round((aiUsed / aiLimit) * 100));
+    const aiUsed = aiBalance.planCoinsUsed;
+    const aiPct = Math.min(
+      100,
+      Math.round(
+        ((aiTotalPool - aiBalance.totalCoinsRemaining) / aiTotalPool) * 100,
+      ),
+    );
 
     const waAddonBalance = Math.max(0, Number(quotas.addonWhatsapp || 0));
     const waLimit = Math.max(
@@ -748,21 +784,30 @@ export class BillingService {
       (i) => i.status === 'paid' || i.status === 'complimentary_grant' || i.status === 'trial_complimentary',
     );
     const latestPaidInv = paidInvoices[paidInvoices.length - 1];
-    const periodEndIso =
-      latestPaidInv?.periodEnd ||
-      tenant.trialEndsAt ||
-      new Date(Date.now() + 14 * 86400000).toISOString();
+    const periodEndIso = sub.requiresPayment
+      ? ''
+      : sub.isTrialSandbox && sub.trialEndsAt
+        ? sub.trialEndsAt
+        : latestPaidInv?.periodEnd ||
+          tenant.trialEndsAt ||
+          new Date(Date.now() + 12 * 86400000).toISOString();
 
-    const periodEndMs = new Date(periodEndIso).getTime();
-    const daysRemaining = Number.isFinite(periodEndMs)
-      ? Math.ceil((periodEndMs - Date.now()) / 86400000)
-      : 14;
+    const periodEndMs = periodEndIso ? new Date(periodEndIso).getTime() : NaN;
+    const daysRemaining = sub.requiresPayment
+      ? -999
+      : Number.isFinite(periodEndMs)
+        ? Math.ceil((periodEndMs - Date.now()) / 86400000)
+        : 12;
     const gracePeriodDays = Math.max(
       0,
       Number(dunningPolicy.gracePeriodDays ?? 3),
     );
-    const inGracePeriod = daysRemaining < 0 && Math.abs(daysRemaining) <= gracePeriodDays;
-    const expiredBeyondGrace = daysRemaining < -gracePeriodDays;
+    const inGracePeriod =
+      !sub.requiresPayment &&
+      daysRemaining < 0 &&
+      Math.abs(daysRemaining) <= gracePeriodDays;
+    const expiredBeyondGrace =
+      sub.requiresPayment || (daysRemaining < -gracePeriodDays);
     const dunningState:
       | 'active'
       | 'expiring_soon'
@@ -810,14 +855,19 @@ export class BillingService {
       },
       aiCalls: {
         used: aiUsed,
-        limit: aiLimit,
-        baseIncluded: Math.max(0, aiLimit - aiAddonBalance),
-        addonBalance: aiAddonBalance,
-        remaining: Math.max(0, aiLimit - aiUsed),
+        limit: aiBalance.planCoinsLimit + aiBalance.walletCoinsRemaining,
+        baseIncluded: aiBalance.planCoinsLimit,
+        addonBalance: aiBalance.walletCoinsRemaining,
+        planCoinsRemaining: aiBalance.planCoinsRemaining,
+        walletCoinsRemaining: aiBalance.walletCoinsRemaining,
+        remaining: aiBalance.totalCoinsRemaining,
         pct: aiPct,
         estimatedCostInr: Number((quotas.aiCostInr ?? aiUsed * 0.35).toFixed(2)),
         lastMeterResetAt: quotas.lastMeterResetAt || '',
         alertLevel: resolveAlert(aiPct),
+        aiControlPolicy,
+        aiCoinLedger: [...(quotas.aiCoinLedger || [])].reverse().slice(0, 25),
+        coinWeights: AI_COIN_WEIGHTS,
       },
       whatsapp: {
         used: waUsed,
@@ -1291,13 +1341,32 @@ export class BillingService {
       const addCallInr = Math.max(0, Number(order.addonCallingInr || 0));
       const addMb = Math.max(0, Number(order.addonStorageMb || 0));
 
-      currentQuotas.maxMonthlyAiCalls =
-        (currentQuotas.maxMonthlyAiCalls ?? planMatrix.maxMonthlyAiCalls) + addAi;
       currentQuotas.maxMonthlyWhatsapp =
         (currentQuotas.maxMonthlyWhatsapp ?? planMatrix.maxMonthlyWhatsapp) + addWa;
       currentQuotas.maxStorageMb =
         (currentQuotas.maxStorageMb ?? planMatrix.maxStorageMb) + addMb;
-      currentQuotas.addonAiCalls = (currentQuotas.addonAiCalls || 0) + addAi;
+      if (addAi > 0) {
+        const prevWallet = Math.max(
+          0,
+          Number(currentQuotas.aiWalletCoins ?? currentQuotas.addonAiCalls ?? 0),
+        );
+        const nextWallet = prevWallet + addAi;
+        currentQuotas.aiWalletCoins = nextWallet;
+        currentQuotas.addonAiCalls = nextWallet;
+        const ledger = Array.isArray(currentQuotas.aiCoinLedger)
+          ? [...currentQuotas.aiCoinLedger]
+          : [];
+        ledger.push({
+          id: `coin_${Date.now()}_${randomBytes(3).toString('hex')}`,
+          action: 'topup_pack',
+          coins: addAi,
+          source: 'topup',
+          detail: `${order.planName} (12-mo rollover)`,
+          userId: order.userId,
+          createdAt: now.toISOString(),
+        });
+        currentQuotas.aiCoinLedger = ledger.slice(-40);
+      }
       currentQuotas.addonWhatsapp = (currentQuotas.addonWhatsapp || 0) + addWa;
 
       tenant.quotas = currentQuotas;
@@ -1349,11 +1418,21 @@ export class BillingService {
 
       tenant.plan = order.plan;
       tenant.status = 'active';
+      tenant.hasPaidPlan = true;
       tenant.trialEndsAt = periodEndDate.toISOString();
       tenant.lastExpiryReminderDate = '';
 
-      // Single active plan rule: switching/renewing strictly replaces quotas with the new plan's limits
-      // so previous plan benefits/limits no longer remain active.
+      // Two-Bucket Rule: Reset Bucket A monthly plan allowance on plan switch/renewal,
+      // while preserving Bucket B prepaid Top-Up Coin Wallet balance & ledger.
+      const preservedWalletCoins = Math.max(
+        0,
+        Number(
+          tenant.quotas?.aiWalletCoins ?? tenant.quotas?.addonAiCalls ?? 0,
+        ),
+      );
+      const preservedLedger = Array.isArray(tenant.quotas?.aiCoinLedger)
+        ? tenant.quotas!.aiCoinLedger.slice(-40)
+        : [];
       tenant.quotas = {
         maxMonthlyAiCalls: matrixSpec.maxMonthlyAiCalls,
         maxMonthlyWhatsapp: matrixSpec.maxMonthlyWhatsapp,
@@ -1362,8 +1441,10 @@ export class BillingService {
         maxStorageMb: matrixSpec.maxStorageMb,
         aiCostInr: 0,
         whatsappCostInr: 0,
-        addonAiCalls: 0,
+        addonAiCalls: preservedWalletCoins,
+        aiWalletCoins: preservedWalletCoins,
         addonWhatsapp: 0,
+        aiCoinLedger: preservedLedger,
         lastMeterResetAt: now.toISOString(),
       };
       tenant.markModified('quotas');
@@ -1916,5 +1997,49 @@ export class BillingService {
       (b.createdAt || '').localeCompare(a.createdAt || ''),
     );
     return { created: record, data };
+  }
+
+  async getAiControlPolicy(auth: BillingAuthContext): Promise<AiControlPolicy> {
+    const tenant = await this.tenantModel
+      .findById(auth.tenantId)
+      .select('aiControlPolicy')
+      .lean()
+      .exec();
+    if (!tenant) throw new NotFoundException('Workspace not found.');
+    return normalizeAiControlPolicy(tenant.aiControlPolicy);
+  }
+
+  async updateAiControlPolicy(
+    auth: BillingAuthContext,
+    body: Partial<AiControlPolicy>,
+  ): Promise<AiControlPolicy> {
+    if (!['owner', 'admin', 'super_admin'].includes(auth.role)) {
+      throw new ForbiddenException(
+        'Only Workspace Owners or Admins can change AI Coin & automation controls.',
+      );
+    }
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Workspace not found.');
+
+    const nextPolicy = normalizeAiControlPolicy({
+      ...normalizeAiControlPolicy(tenant.aiControlPolicy),
+      ...(body || {}),
+    });
+    tenant.aiControlPolicy = nextPolicy as unknown as Record<string, unknown>;
+    tenant.markModified('aiControlPolicy');
+    await tenant.save();
+
+    await this.auditService?.record({
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      actorEmail: auth.email,
+      action: 'billing.ai_control_policy_updated',
+      entityType: 'security',
+      entityId: auth.tenantId,
+      entityLabel: tenant.companyName || tenant.name,
+      summary: `Updated AI Coin Controls (Auto-Transcribe: ${nextPolicy.autoTranscribeVoiceNotes ? 'ON' : 'OFF'}, Auto-Summary: ${nextPolicy.autoSummarizeInbound ? 'ON' : 'OFF'}, Autopilot: ${nextPolicy.autoAiAutopilot ? 'ON' : 'OFF'}, Reserve: ${nextPolicy.autoPauseReserveCoins} Coins)`,
+    });
+
+    return nextPolicy;
   }
 }

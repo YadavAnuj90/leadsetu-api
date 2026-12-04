@@ -739,4 +739,27 @@ export class CallsGateway
       return { ok: false, error: message };
     }
   }
+
+  emitTelephonyStatus(
+    tenantId: string,
+    callerId: string,
+    payload: {
+      callId: string;
+      provider: string;
+      providerCallSid: string;
+      status: string;
+      durationSeconds: number;
+      recordingUrl?: string;
+    },
+  ) {
+    if (!this.server || !tenantId) return;
+    if (callerId) {
+      this.server
+        .to(userRoom(tenantId, callerId))
+        .emit('calls:telephony-status', payload);
+    }
+    this.server
+      .to(tenantRoom(tenantId))
+      .emit('calls:telephony-status', payload);
+  }
 }

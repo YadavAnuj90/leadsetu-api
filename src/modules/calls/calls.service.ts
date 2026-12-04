@@ -16,10 +16,28 @@ import { Model, Types } from 'mongoose';
 import { User, UserDocument } from '../auth/schemas/user.schema';
 import { Tenant, TenantDocument } from '../auth/schemas/tenant.schema';
 import { uploadToCloudinary } from '../auth/cloudinary.util';
-import { resolveOwnerScopeFilter } from '../auth/identity.util';
+import {
+  decryptSecret,
+  encryptSecret,
+  maskSecret,
+  resolveOwnerScopeFilter,
+} from '../auth/identity.util';
 import { AuditService } from '../audit/audit.service';
 import { InboxService } from '../inbox/inbox.service';
 import { AiBridgeService } from '../ai-bridge/ai-bridge.service';
+import { TelephonyAdapterRegistry } from './telephony/telephony-adapter.registry';
+import type { CloudTelephonyProvider } from './telephony/telephony-adapter.interface';
+import {
+  BLACKLIST_COLLECTION,
+  type CallingBlacklistRecord,
+  type CallingScheduleConfig,
+  evaluateCallingWindow,
+  findBlacklistedPhoneEntry,
+  getTenantBlacklistSet,
+  normalizeCallingSchedule,
+  normalizePhoneKey,
+  upsertBlacklistEntry,
+} from './calling-guardrails.util';
 import { Contact, ContactDocument } from '../contacts/contacts.service';
 import { Deal, DealDocument } from '../deals/schemas/deal.schema';
 import { Lead, LeadDocument } from '../leads/schemas/lead.schema';
@@ -39,11 +57,15 @@ import {
   AgentPresenceStatus,
   CallAuthContext,
   CallTelemetrySnapshotDto,
+  ClaimPowerQueueLeadDto,
   CreateCallShareLinkDto,
+  InitiateBridgeDialDto,
   LogSimCallDto,
   PowerDialOutcomeDto,
   PublicCallCallbackDto,
+  ReleasePowerQueueLeadDto,
   SaveCallDispositionDto,
+  UpdateCloudTelephonyConfigDto,
   UploadCallRecordingDto,
 } from './dto/calls.dto';
 
@@ -111,6 +133,7 @@ export class CallsService {
     @Optional() private readonly auditService?: AuditService,
     @Optional() private readonly inboxService?: InboxService,
     @Optional() private readonly aiBridge?: AiBridgeService,
+    @Optional() private readonly telephonyRegistry?: TelephonyAdapterRegistry,
   ) {}
 
   private userLockKey(tenantId: string, userId: string): string {
@@ -962,7 +985,7 @@ export class CallsService {
       baseFilter.status = { $in: ['missed', 'rejected', 'timeout'] };
     } else if (query.filter === 'callbacks') {
       baseFilter.status = { $in: ['missed', 'rejected', 'timeout'] };
-      baseFilter.callChannel = { $ne: 'sim_mobile' };
+      baseFilter.callChannel = 'webrtc';
       baseFilter.callbackResolved = { $ne: true };
       if (!canViewWorkspace) {
         delete baseFilter.$or;
@@ -993,7 +1016,7 @@ export class CallsService {
     );
     const pendingCallbacks = missed.filter(
       (c) =>
-        c.callChannel !== 'sim_mobile' &&
+        (c.callChannel || 'webrtc') === 'webrtc' &&
         (canViewWorkspace || c.calleeId.toString() === auth.userId) &&
         !c.callbackResolved,
     ).length;
@@ -1696,48 +1719,161 @@ export class CallsService {
 
   async getPowerQueue(
     auth: CallAuthContext,
-    query?: { onlyDue?: string; limit?: string },
+    query?: {
+      onlyDue?: string;
+      limit?: string;
+      source?: string;
+      city?: string;
+      minAiScore?: string;
+      bucket?: string;
+    },
   ) {
     const tenantOid = new Types.ObjectId(auth.tenantId);
     const ownerScope = await resolveOwnerScopeFilter(this.leadModel.db, auth);
     const limit = Math.min(100, Math.max(10, Number(query?.limit) || 50));
-    const onlyDue = query?.onlyDue === 'true';
+    const onlyDue = query?.onlyDue !== 'false';
 
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
-    const [leads, dndCount, completedTodayCount] = await Promise.all([
-      this.leadModel
-        .find({
-          tenantId: tenantOid,
-          ...ownerScope,
-          status: { $nin: ['converted', 'lost'] },
-          doNotCall: { $ne: true },
-          lastCallOutcome: { $ne: 'interested' },
-          phone: { $exists: true, $ne: '' },
-        })
-        .sort({ aiScore: -1, createdAt: 1 })
-        .limit(200)
-        .exec(),
-      this.leadModel
-        .countDocuments({
-          tenantId: tenantOid,
-          ...ownerScope,
-          doNotCall: true,
-        })
-        .exec(),
-      this.callLogModel
-        .countDocuments({
-          tenantId: tenantOid,
-          callerId: new Types.ObjectId(auth.userId),
-          startedAt: { $gte: startOfToday },
-          linkedEntityType: 'lead',
-        })
-        .exec(),
-    ]);
+    const leadFilter: Record<string, unknown> = {
+      tenantId: tenantOid,
+      ...ownerScope,
+      status: { $nin: ['converted', 'lost'] },
+      doNotCall: { $ne: true },
+      lastCallOutcome: { $ne: 'interested' },
+      phone: { $exists: true, $ne: '' },
+    };
+
+    if (query?.source && query.source !== 'all') {
+      leadFilter.source = query.source.trim();
+    }
+    if (query?.city?.trim()) {
+      leadFilter.city = new RegExp(
+        query.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        'i',
+      );
+    }
+    if (query?.minAiScore && Number.isFinite(Number(query.minAiScore))) {
+      const scoreFloor = Number(query.minAiScore);
+      if (scoreFloor > 0) {
+        leadFilter.aiScore = { $gte: scoreFloor };
+      }
+    }
+
+    const [leads, dndCount, todayCalls, blacklistSet, tenantScheduleDoc] =
+      await Promise.all([
+        this.leadModel
+          .find(leadFilter)
+          .sort({ aiScore: -1, createdAt: 1 })
+          .limit(250)
+          .exec(),
+        this.leadModel
+          .countDocuments({
+            tenantId: tenantOid,
+            ...ownerScope,
+            doNotCall: true,
+          })
+          .exec(),
+        this.callLogModel
+          .find(
+            {
+              tenantId: tenantOid,
+              callerId: new Types.ObjectId(auth.userId),
+              startedAt: { $gte: startOfToday },
+              linkedEntityType: 'lead',
+            },
+            { status: 1, durationSeconds: 1 },
+          )
+          .lean()
+          .exec(),
+        getTenantBlacklistSet(this.leadModel.db, tenantOid),
+        this.tenantModel
+          .findById(tenantOid)
+          .select({ callingSchedule: 1 })
+          .lean()
+          .exec(),
+      ]);
+
+    const completedTodayCount = todayCalls.length;
+    const connectedTodayCount = todayCalls.filter(
+      (c) => c.status === 'completed',
+    ).length;
+    const todayTalkSeconds = todayCalls.reduce(
+      (sum, c) => sum + (Number(c.durationSeconds) || 0),
+      0,
+    );
+    const todayConnectRatePct =
+      completedTodayCount > 0
+        ? Math.round((connectedTodayCount / completedTodayCount) * 100)
+        : 0;
 
     const nowMs = Date.now();
-    const formatted = leads.map((l) => {
+    const nowIso = new Date(nowMs).toISOString();
+    let lockedByOthersCount = 0;
+
+    const unlockedLeads = leads.filter((l) => {
+      const phoneKey = normalizePhoneKey(
+        String(l.normalizedPhone || l.phone || ''),
+      );
+      if (phoneKey && blacklistSet.has(phoneKey.last10)) {
+        return false;
+      }
+      const lockOwner = String(l.dialerLockedByUserId || '').trim();
+      const lockExp = String(l.dialerLockExpiresAt || '').trim();
+      const isActiveOtherLock =
+        lockOwner &&
+        lockOwner !== auth.userId &&
+        lockExp &&
+        lockExp > nowIso;
+      if (isActiveOtherLock) {
+        lockedByOthersCount += 1;
+        return false;
+      }
+      return true;
+    });
+
+    const scheduleCfg = normalizeCallingSchedule(
+      tenantScheduleDoc?.callingSchedule,
+    );
+    const scheduleEval = evaluateCallingWindow(scheduleCfg);
+
+    // Batch check active 7-day WhatsApp Cloud Voice permissions for queued leads
+    const leadOids = unlockedLeads.map((l) => l._id);
+    const permDocs =
+      leadOids.length > 0
+        ? await this.leadModel.db
+            .collection('whatsapp_call_permissions')
+            .find({
+              tenantId: tenantOid,
+              leadId: { $in: leadOids },
+            })
+            .toArray()
+        : [];
+    const permMap = new Map<
+      string,
+      { permitted: boolean; status: string }
+    >();
+    for (const p of permDocs) {
+      const lid = p.leadId ? String(p.leadId) : '';
+      if (!lid) continue;
+      const pStatus = String(p.status || 'none');
+      const expiresAt = p.expiresAt ? new Date(p.expiresAt).getTime() : 0;
+      const isPermitted =
+        pStatus === 'granted' && (!expiresAt || expiresAt > nowMs);
+      const prev = permMap.get(lid);
+      if (!prev || isPermitted) {
+        permMap.set(lid, {
+          permitted: isPermitted,
+          status:
+            pStatus === 'granted' && expiresAt && expiresAt <= nowMs
+              ? 'expired'
+              : pStatus,
+        });
+      }
+    }
+
+    const formatted = unlockedLeads.map((l) => {
       const retryMs = l.nextCallRetryAt ? Date.parse(l.nextCallRetryAt) : NaN;
       const isRetryScheduled = Number.isFinite(retryMs);
       const isDueNow = !isRetryScheduled || retryMs <= nowMs;
@@ -1748,6 +1884,7 @@ export class CallsService {
         : l.lastCalledAt
           ? 'due_retry'
           : 'fresh';
+      const perm = permMap.get(l._id.toString());
 
       return {
         id: l._id.toString(),
@@ -1770,6 +1907,9 @@ export class CallsService {
         lastCallOutcome: l.lastCallOutcome || '',
         isDueNow,
         queueBucket: bucket,
+        whatsappCallPermitted: Boolean(perm?.permitted),
+        whatsappPermissionStatus: perm?.status || 'none',
+        lockedByMe: String(l.dialerLockedByUserId || '') === auth.userId,
       };
     });
 
@@ -1788,7 +1928,10 @@ export class CallsService {
       return b.aiScore - a.aiScore;
     });
 
-    const filtered = onlyDue ? formatted.filter((item) => item.isDueNow) : formatted;
+    let filtered = onlyDue ? formatted.filter((item) => item.isDueNow) : formatted;
+    if (query?.bucket && query.bucket !== 'all') {
+      filtered = filtered.filter((item) => item.queueBucket === query.bucket);
+    }
 
     return {
       data: filtered.slice(0, limit),
@@ -1801,7 +1944,540 @@ export class CallsService {
         ).length,
         dndCount,
         completedTodayCount,
+        connectedTodayCount,
+        todayTalkSeconds,
+        todayConnectRatePct,
+        lockedByOthersCount,
+        blacklistCount: blacklistSet.size,
       },
+      guardrailStatus: {
+        blacklistCount: blacklistSet.size,
+        scheduleEnabled: Boolean(scheduleCfg.enabled && scheduleCfg.applyToDialer),
+        dialingAllowedNow:
+          !(scheduleCfg.enabled && scheduleCfg.applyToDialer) ||
+          scheduleEval.allowed,
+        code: scheduleEval.code,
+        reason: scheduleEval.reason,
+        istTime: scheduleEval.istTime,
+      },
+    };
+  }
+
+  private async assertDialGuardrailsAllowed(
+    tenantOid: Types.ObjectId,
+    targetPhone?: string,
+  ) {
+    const tenantDoc = await this.tenantModel
+      .findById(tenantOid)
+      .select({ callingSchedule: 1 })
+      .lean()
+      .exec();
+    const scheduleCfg = normalizeCallingSchedule(tenantDoc?.callingSchedule);
+    if (scheduleCfg.enabled && scheduleCfg.applyToDialer) {
+      const scheduleEval = evaluateCallingWindow(scheduleCfg);
+      if (!scheduleEval.allowed) {
+        throw new ForbiddenException(scheduleEval.reason);
+      }
+    }
+    if (targetPhone) {
+      const hit = await findBlacklistedPhoneEntry(
+        this.leadModel.db,
+        tenantOid,
+        targetPhone,
+      );
+      if (hit) {
+        throw new ForbiddenException(
+          `Number (${hit.normalizedPhone}) is blocked in your Blacklist / DND Vault.`,
+        );
+      }
+    }
+  }
+
+  async claimPowerQueueLead(
+    auth: CallAuthContext,
+    dto: ClaimPowerQueueLeadDto,
+  ) {
+    const leadId = String(dto?.leadId || '').trim();
+    if (!Types.ObjectId.isValid(leadId)) {
+      throw new BadRequestException('Valid leadId is required.');
+    }
+
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const ownerScope = await resolveOwnerScopeFilter(this.leadModel.db, auth);
+
+    const candidate = await this.leadModel
+      .findOne({ _id: new Types.ObjectId(leadId), tenantId: tenantOid, ...ownerScope })
+      .select({ phone: 1, normalizedPhone: 1 })
+      .lean()
+      .exec();
+    if (candidate) {
+      await this.assertDialGuardrailsAllowed(
+        tenantOid,
+        String(candidate.normalizedPhone || candidate.phone || ''),
+      );
+    } else {
+      await this.assertDialGuardrailsAllowed(tenantOid);
+    }
+    const ttlSeconds = Math.min(900, Math.max(60, Number(dto?.ttlSeconds) || 300));
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+
+    const claimed = await this.leadModel
+      .findOneAndUpdate(
+        {
+          _id: new Types.ObjectId(leadId),
+          tenantId: tenantOid,
+          ...ownerScope,
+          doNotCall: { $ne: true },
+          $or: [
+            { dialerLockedByUserId: { $in: ['', null, auth.userId] } },
+            { dialerLockExpiresAt: { $lte: nowIso } },
+            { dialerLockExpiresAt: { $in: ['', null] } },
+          ],
+        },
+        {
+          $set: {
+            dialerLockedByUserId: auth.userId,
+            dialerLockedByName: auth.name || auth.email.split('@')[0],
+            dialerLockExpiresAt: expiresAt,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+
+    if (!claimed) {
+      const existing = await this.leadModel
+        .findOne({ _id: new Types.ObjectId(leadId), tenantId: tenantOid })
+        .select({ dialerLockedByName: 1, dialerLockedByUserId: 1 })
+        .lean()
+        .exec();
+      if (existing && existing.dialerLockedByUserId) {
+        return {
+          claimed: false,
+          leadId,
+          lockedByName: String(existing.dialerLockedByName || 'Another rep'),
+          expiresAt: '',
+        };
+      }
+      throw new NotFoundException('Lead is no longer available in the queue.');
+    }
+
+    return {
+      claimed: true,
+      leadId,
+      lockedByName: claimed.dialerLockedByName || auth.name,
+      expiresAt,
+    };
+  }
+
+  async releasePowerQueueLock(
+    auth: CallAuthContext,
+    dto?: ReleasePowerQueueLeadDto,
+  ) {
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const filter: Record<string, unknown> = {
+      tenantId: tenantOid,
+      dialerLockedByUserId: auth.userId,
+    };
+    if (dto?.leadId && Types.ObjectId.isValid(dto.leadId.trim())) {
+      filter._id = new Types.ObjectId(dto.leadId.trim());
+    }
+
+    const res = await this.leadModel
+      .updateMany(filter, {
+        $set: {
+          dialerLockedByUserId: '',
+          dialerLockedByName: '',
+          dialerLockExpiresAt: '',
+        },
+      })
+      .exec();
+
+    return {
+      released: true,
+      modifiedCount: res.modifiedCount ?? 0,
+    };
+  }
+
+  // ─── Built-In DialMint Cloud Voice (Platform-Managed Carrier Layer) ────
+
+  private resolvePlatformCarrierDefaults() {
+    const providerRaw = String(
+      process.env.DIALMINT_TELEPHONY_PROVIDER || 'exotel',
+    )
+      .trim()
+      .toLowerCase();
+    const provider: CloudTelephonyProvider =
+      providerRaw === 'tata_tele' || providerRaw === 'twilio'
+        ? providerRaw
+        : 'exotel';
+    const accountSid = String(process.env.DIALMINT_TELEPHONY_SID || '').trim();
+    const apiKey = String(process.env.DIALMINT_TELEPHONY_API_KEY || '').trim();
+    const apiToken = String(
+      process.env.DIALMINT_TELEPHONY_API_TOKEN || '',
+    ).trim();
+    const callerId = String(
+      process.env.DIALMINT_TELEPHONY_CALLER_ID || '',
+    ).trim();
+    const subdomain = String(
+      process.env.DIALMINT_TELEPHONY_SUBDOMAIN || '',
+    ).trim();
+    const configured = Boolean(apiToken || accountSid);
+
+    return {
+      provider,
+      enabled: configured,
+      configured,
+      accountSid,
+      apiKey,
+      apiToken,
+      callerId,
+      subdomain,
+    };
+  }
+
+  async getCloudTelephonyConfig(auth: CallAuthContext) {
+    const tenant = await this.tenantModel
+      .findById(auth.tenantId)
+      .select({ cloudTelephony: 1, hasPaidPlan: 1, status: 1 })
+      .lean()
+      .exec();
+    const cfg = tenant?.cloudTelephony || {};
+    const platform = this.resolvePlatformCarrierDefaults();
+    const provider: CloudTelephonyProvider = cfg.provider || platform.provider;
+    const isPaidWorkspace = !(
+      tenant?.hasPaidPlan === false && tenant?.status === 'trial'
+    );
+    const tenantHasCreds = Boolean(cfg.apiTokenEncrypted || cfg.accountSid);
+    const hasCredentials = tenantHasCreds || platform.configured;
+    const enabled = isPaidWorkspace && Boolean(cfg.enabled || platform.enabled);
+    const configured = Boolean(enabled && hasCredentials);
+    const isSuperAdmin = auth.role === 'super_admin';
+
+    return {
+      enabled,
+      configured,
+      builtInCloudVoice: configured,
+      provider: isSuperAdmin ? provider : 'dialmint_cloud',
+      supportedProviders: isSuperAdmin
+        ? this.telephonyRegistry?.listSupportedProviders() || []
+        : [],
+      accountSid: isSuperAdmin ? cfg.accountSid || platform.accountSid : '',
+      subdomain: isSuperAdmin ? cfg.subdomain || platform.subdomain : '',
+      callerId: cfg.callerId || platform.callerId || '',
+      defaultAgentPhone: cfg.defaultAgentPhone || '',
+      apiKeyMask: isSuperAdmin ? cfg.apiKeyMask || '' : '',
+      apiTokenMask: isSuperAdmin ? cfg.apiTokenMask || '' : '',
+      webhookUrlPath: isSuperAdmin
+        ? `/api/v1/calls/telephony/webhook/${provider}`
+        : '',
+      lastCallAt: cfg.lastCallAt || '',
+    };
+  }
+
+  async updateCloudTelephonyConfig(
+    auth: CallAuthContext,
+    dto: UpdateCloudTelephonyConfigDto,
+  ) {
+    if (auth.role !== 'super_admin') {
+      throw new ForbiddenException(
+        'DialMint Built-In Cloud Voice is managed centrally by DialMint Platform HQ — no third-party carrier setup is required.',
+      );
+    }
+    const adapter = this.telephonyRegistry?.getAdapter(dto.provider);
+    const provider: CloudTelephonyProvider =
+      adapter?.provider || (dto.provider as CloudTelephonyProvider) || 'exotel';
+
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Tenant workspace not found.');
+
+    const existing = tenant.cloudTelephony || {};
+    const cleanApiKey = dto.apiKey?.trim();
+    const cleanApiToken = dto.apiToken?.trim();
+
+    tenant.cloudTelephony = {
+      provider,
+      enabled: Boolean(dto.enabled),
+      accountSid:
+        dto.accountSid !== undefined
+          ? dto.accountSid.trim()
+          : existing.accountSid || '',
+      subdomain:
+        dto.subdomain !== undefined
+          ? dto.subdomain.trim()
+          : existing.subdomain || '',
+      callerId:
+        dto.callerId !== undefined
+          ? dto.callerId.trim()
+          : existing.callerId || '',
+      defaultAgentPhone:
+        dto.defaultAgentPhone !== undefined
+          ? dto.defaultAgentPhone.trim()
+          : existing.defaultAgentPhone || '',
+      apiKeyEncrypted: cleanApiKey
+        ? encryptSecret(cleanApiKey)
+        : existing.apiKeyEncrypted || '',
+      apiKeyMask: cleanApiKey
+        ? maskSecret(cleanApiKey)
+        : existing.apiKeyMask || '',
+      apiTokenEncrypted: cleanApiToken
+        ? encryptSecret(cleanApiToken)
+        : existing.apiTokenEncrypted || '',
+      apiTokenMask: cleanApiToken
+        ? maskSecret(cleanApiToken)
+        : existing.apiTokenMask || '',
+      lastCallAt: existing.lastCallAt || '',
+    };
+    tenant.markModified('cloudTelephony');
+    await tenant.save();
+
+    return this.getCloudTelephonyConfig(auth);
+  }
+
+  async initiateBridgeDial(
+    auth: CallAuthContext,
+    dto: InitiateBridgeDialDto,
+    basePublicUrl?: string,
+  ) {
+    const leadId = String(dto?.leadId || '').trim();
+    if (!Types.ObjectId.isValid(leadId)) {
+      throw new BadRequestException('Valid leadId is required.');
+    }
+
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const ownerScope = await resolveOwnerScopeFilter(this.leadModel.db, auth);
+    const [tenant, agentUser, lead] = await Promise.all([
+      this.tenantModel.findById(tenantOid).exec(),
+      this.userModel.findById(auth.userId).select({ phone: 1, name: 1 }).exec(),
+      this.leadModel
+        .findOne({ _id: new Types.ObjectId(leadId), tenantId: tenantOid, ...ownerScope })
+        .exec(),
+    ]);
+
+    if (!lead || !lead.phone) {
+      throw new NotFoundException('Lead or target phone number not found.');
+    }
+
+    await this.assertDialGuardrailsAllowed(
+      tenantOid,
+      String(lead.normalizedPhone || lead.phone),
+    );
+
+    if (tenant?.hasPaidPlan === false && tenant?.status === 'trial') {
+      throw new ForbiddenException(
+        'DialMint Built-In Cloud Voice unlocks on paid Starter, Growth, or Enterprise plans. Use WhatsApp Voice or SIM Click-to-Dial during your 12-Day Free Sandbox.',
+      );
+    }
+
+    const cfg = tenant?.cloudTelephony || {};
+    const platform = this.resolvePlatformCarrierDefaults();
+    const usePlatformDefaults = !cfg.enabled || !(cfg.apiTokenEncrypted || cfg.accountSid);
+
+    const provider: CloudTelephonyProvider =
+      (auth.role === 'super_admin' && dto.provider) ||
+      (!usePlatformDefaults && cfg.provider) ||
+      platform.provider;
+
+    const effectiveAccountSid = usePlatformDefaults
+      ? platform.accountSid
+      : cfg.accountSid || platform.accountSid;
+    const effectiveApiKey = usePlatformDefaults
+      ? platform.apiKey
+      : decryptSecret(cfg.apiKeyEncrypted) || platform.apiKey;
+    const effectiveApiToken = usePlatformDefaults
+      ? platform.apiToken
+      : decryptSecret(cfg.apiTokenEncrypted) || platform.apiToken;
+    const effectiveCallerId =
+      cfg.callerId || platform.callerId || tenant?.phone || '';
+    const effectiveSubdomain = usePlatformDefaults
+      ? platform.subdomain
+      : cfg.subdomain || platform.subdomain;
+
+    const isCloudVoiceEnabled = Boolean(
+      (cfg.enabled && (cfg.apiTokenEncrypted || cfg.accountSid)) ||
+        platform.configured,
+    );
+
+    if (!isCloudVoiceEnabled || !(effectiveApiToken || effectiveAccountSid)) {
+      throw new BadRequestException(
+        'DialMint Built-In Cloud Voice is not provisioned on this environment yet. Switch transport to Auto (WhatsApp Voice → SIM).',
+      );
+    }
+
+    const agentPhone =
+      dto.agentPhone?.trim() ||
+      cfg.defaultAgentPhone?.trim() ||
+      String(agentUser?.phone || '').trim();
+    if (!agentPhone) {
+      throw new BadRequestException(
+        'Add your phone number in My Profile before using DialMint Cloud Voice.',
+      );
+    }
+
+    const adapter = this.telephonyRegistry?.getAdapter(provider);
+    if (!adapter) {
+      throw new BadRequestException('DialMint Cloud Voice carrier is unavailable.');
+    }
+
+    const userOid = new Types.ObjectId(auth.userId);
+    const startedAt = new Date();
+    const callDoc = await this.callLogModel.create({
+      tenantId: tenantOid,
+      callerId: userOid,
+      calleeId: userOid,
+      callChannel: 'cloud_telephony',
+      telephonyProvider: provider,
+      callerType: 'agent',
+      callerName: auth.name,
+      callerRole: auth.role,
+      callerUserCode: auth.userCode,
+      customerPhone: lead.phone,
+      calleeName: lead.name,
+      calleeRole: lead.accountKind === 'consumer' ? 'B2C Consumer' : 'B2B Lead',
+      status: 'ringing',
+      startedAt,
+      linkedEntityType: 'lead',
+      linkedEntityId: lead._id.toString(),
+      linkedEntityLabel: lead.company ? `${lead.name} (${lead.company})` : lead.name,
+    });
+
+    const apiBase =
+      basePublicUrl?.trim() ||
+      this.configService.get<string>('PUBLIC_API_URL') ||
+      'http://localhost:4000';
+    const callbackWebhookUrl = `${apiBase.replace(/\/$/, '')}/api/v1/calls/telephony/webhook/${provider}`;
+
+    const result = await adapter.initiateAgentBridgeDial({
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      leadId: lead._id.toString(),
+      leadName: lead.name,
+      customerPhone: lead.phone,
+      agentPhone,
+      callerId: effectiveCallerId,
+      callLogId: callDoc._id.toString(),
+      callbackWebhookUrl,
+      credentials: {
+        provider,
+        enabled: true,
+        accountSid: effectiveAccountSid,
+        subdomain: effectiveSubdomain,
+        callerId: effectiveCallerId,
+        defaultAgentPhone: cfg.defaultAgentPhone || '',
+        apiKey: effectiveApiKey,
+        apiToken: effectiveApiToken,
+      },
+    });
+
+    callDoc.providerCallSid = result.providerCallSid || '';
+    if (!result.accepted) {
+      callDoc.status = 'failed';
+      callDoc.endedAt = new Date();
+      callDoc.endReason = result.error || 'DialMint Cloud Voice initiation failed';
+    }
+    await callDoc.save();
+
+    if (!result.accepted) {
+      throw new BadRequestException(
+        result.error || 'Could not initiate DialMint Cloud Voice call.',
+      );
+    }
+
+    if (tenant) {
+      tenant.cloudTelephony = {
+        ...cfg,
+        lastCallAt: new Date().toISOString(),
+      };
+      tenant.markModified('cloudTelephony');
+      await tenant.save().catch(() => {});
+    }
+
+    return {
+      callId: callDoc._id.toString(),
+      provider: 'dialmint_cloud',
+      providerCallSid: result.providerCallSid,
+      status: result.status,
+    };
+  }
+
+  async handleTelephonyWebhook(
+    provider: string,
+    payload: Record<string, unknown>,
+  ) {
+    const adapter = this.telephonyRegistry?.getAdapter(provider);
+    if (!adapter) {
+      throw new BadRequestException(`Unknown telephony provider "${provider}".`);
+    }
+    const event = adapter.normalizeWebhookEvent(payload);
+    if (!event) {
+      return { ok: true, ignored: true };
+    }
+
+    const orClauses: Array<Record<string, unknown>> = [];
+    if (event.providerCallSid) {
+      orClauses.push({ providerCallSid: event.providerCallSid });
+    }
+    if (event.customCallLogId && Types.ObjectId.isValid(event.customCallLogId)) {
+      orClauses.push({ _id: new Types.ObjectId(event.customCallLogId) });
+    }
+    if (orClauses.length === 0) {
+      return { ok: true, matched: false };
+    }
+
+    const callDoc = await this.callLogModel.findOne({ $or: orClauses }).exec();
+    if (!callDoc) {
+      return { ok: true, matched: false };
+    }
+
+    const now = new Date();
+    if (event.providerCallSid && !callDoc.providerCallSid) {
+      callDoc.providerCallSid = event.providerCallSid;
+    }
+
+    if (event.status === 'answered') {
+      callDoc.status = 'connected';
+      if (!callDoc.answeredAt) callDoc.answeredAt = now;
+      if (!callDoc.connectedAt) callDoc.connectedAt = now;
+    } else if (event.status === 'completed') {
+      callDoc.status = 'completed';
+      callDoc.endedAt = now;
+      if (event.durationSeconds > 0) {
+        callDoc.durationSeconds = event.durationSeconds;
+      }
+      callDoc.endReason = event.disconnectReason || `${adapter.displayName} completed`;
+    } else if (event.status === 'busy') {
+      callDoc.status = 'rejected';
+      callDoc.endedAt = now;
+      callDoc.endReason = event.disconnectReason || 'Buyer Busy';
+    } else if (event.status === 'no_answer') {
+      callDoc.status = 'missed';
+      callDoc.endedAt = now;
+      callDoc.endReason = event.disconnectReason || 'RNR / No Answer';
+    } else if (event.status === 'failed') {
+      callDoc.status = 'failed';
+      callDoc.endedAt = now;
+      callDoc.endReason = event.disconnectReason || 'Bridge failed';
+    }
+
+    if (event.recordingUrl) {
+      callDoc.recordingUrl = event.recordingUrl;
+      callDoc.recordedAt = now;
+    }
+
+    await callDoc.save();
+
+    return {
+      ok: true,
+      matched: true,
+      callId: callDoc._id.toString(),
+      tenantId: callDoc.tenantId.toString(),
+      callerId: callDoc.callerId.toString(),
+      provider: event.provider,
+      providerCallSid: event.providerCallSid,
+      status: event.status,
+      durationSeconds: callDoc.durationSeconds || 0,
+      recordingUrl: callDoc.recordingUrl || '',
     };
   }
 
@@ -1928,10 +2604,23 @@ export class CallsService {
       const nextTags = new Set(Array.isArray(lead.tags) ? lead.tags : []);
       nextTags.add('DND');
       lead.tags = Array.from(nextTags);
+      if (lead.phone) {
+        await upsertBlacklistEntry(this.leadModel.db, tenantOid, {
+          phone: lead.phone,
+          name: lead.name,
+          reason: cleanNotes || 'Marked DND in Progressive Dialer',
+          source: 'dialer_dnd',
+          addedByUserId: auth.userId,
+          addedByName: auth.name || auth.email.split('@')[0],
+        });
+      }
     }
 
     lead.lastCalledAt = nowIso;
     lead.lastCallOutcome = dto.disposition;
+    lead.dialerLockedByUserId = '';
+    lead.dialerLockedByName = '';
+    lead.dialerLockExpiresAt = '';
 
     const activityDesc = `Power Dialer (${outcomeLabel}${
       durationSeconds > 0 ? ` · ${durationSeconds}s` : ''
@@ -2007,11 +2696,17 @@ export class CallsService {
 
     const startedAt = new Date(now.getTime() - Math.max(1, durationSeconds) * 1000);
     const userOid = new Types.ObjectId(auth.userId);
+    const callChannel: 'sim_mobile' | 'whatsapp_voice' | 'cloud_telephony' =
+      dto.callChannel === 'cloud_telephony'
+        ? 'cloud_telephony'
+        : dto.callChannel === 'whatsapp_voice'
+          ? 'whatsapp_voice'
+          : 'sim_mobile';
     const callDoc = await this.callLogModel.create({
       tenantId: tenantOid,
       callerId: userOid,
       calleeId: userOid,
-      callChannel: 'sim_mobile',
+      callChannel,
       callerType: 'agent',
       callerName: auth.name,
       callerRole: auth.role,
@@ -2763,7 +3458,9 @@ export class CallsService {
       .exec();
 
     const totalCalls = calls.length;
-    const webrtcCalls = calls.filter((c) => c.callChannel !== 'sim_mobile');
+    const webrtcCalls = calls.filter(
+      (c) => (c.callChannel || 'webrtc') === 'webrtc',
+    );
     const connectedCalls = webrtcCalls.filter(
       (c) => c.status === 'completed' || c.status === 'connected',
     );
@@ -3877,6 +4574,8 @@ export class CallsService {
       durationSeconds: doc.durationSeconds || 0,
       endReason: doc.endReason || '',
       callChannel: doc.callChannel || 'webrtc',
+      telephonyProvider: doc.telephonyProvider || '',
+      providerCallSid: doc.providerCallSid || '',
       callerType: doc.callerType || 'agent',
       customerPhone: doc.customerPhone || '',
       linkedEntityType: doc.linkedEntityType || '',
@@ -3917,6 +4616,199 @@ export class CallsService {
         bytesReceived: 0,
         iceFailureReason: '',
       },
+    };
+  }
+
+  // ─── Calling Guardrails: Blacklist / DND Vault & Calling Hours / Holidays ─
+
+  async getBlacklistEntries(
+    auth: CallAuthContext,
+    query?: { search?: string; limit?: string },
+  ): Promise<{ total: number; data: CallingBlacklistRecord[] }> {
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const limit = Math.min(500, Math.max(20, Number(query?.limit) || 200));
+    const filter: Record<string, unknown> = { tenantId: tenantOid };
+    const cleanSearch = String(query?.search || '').trim();
+    if (cleanSearch) {
+      const rx = new RegExp(
+        cleanSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        'i',
+      );
+      filter.$or = [{ phone: rx }, { last10: rx }, { name: rx }, { reason: rx }];
+    }
+
+    const col = this.leadModel.db.collection(BLACKLIST_COLLECTION);
+    const [total, docs] = await Promise.all([
+      col.countDocuments({ tenantId: tenantOid }),
+      col.find(filter).sort({ createdAt: -1 }).limit(limit).toArray(),
+    ]);
+
+    return {
+      total,
+      data: docs.map((d) => ({
+        id: String(d._id),
+        phone: String(d.phone || d.normalizedPhone || ''),
+        normalizedPhone: String(d.normalizedPhone || d.phone || ''),
+        last10: String(d.last10 || ''),
+        name: String(d.name || ''),
+        reason: String(d.reason || ''),
+        source:
+          (d.source as CallingBlacklistRecord['source']) || 'manual',
+        addedByName: String(d.addedByName || ''),
+        createdAt: String(d.createdAt || ''),
+      })),
+    };
+  }
+
+  async addBlacklistEntries(
+    auth: CallAuthContext,
+    body: {
+      phone?: string;
+      name?: string;
+      reason?: string;
+      entries?: Array<{ phone: string; name?: string; reason?: string }>;
+    },
+  ) {
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const items = Array.isArray(body?.entries) && body.entries.length > 0
+      ? body.entries.slice(0, 500)
+      : body?.phone
+        ? [
+            {
+              phone: body.phone,
+              name: body.name,
+              reason: body.reason,
+            },
+          ]
+        : [];
+
+    if (items.length === 0) {
+      throw new BadRequestException(
+        'Provide a valid 10-digit mobile number or a list of numbers.',
+      );
+    }
+
+    let addedCount = 0;
+    let updatedCount = 0;
+    let skippedInvalid = 0;
+    const isBulk = items.length > 1;
+    const actorName = auth.name || auth.email.split('@')[0];
+
+    for (const item of items) {
+      const res = await upsertBlacklistEntry(this.leadModel.db, tenantOid, {
+        phone: String(item.phone || ''),
+        name: item.name,
+        reason: item.reason || body?.reason || 'Do Not Call / DND',
+        source: isBulk ? 'csv_import' : 'manual',
+        addedByUserId: auth.userId,
+        addedByName: actorName,
+      });
+      if (!res) {
+        skippedInvalid += 1;
+      } else if (res.added) {
+        addedCount += 1;
+      } else {
+        updatedCount += 1;
+      }
+    }
+
+    if (addedCount === 0 && updatedCount === 0) {
+      throw new BadRequestException(
+        'No valid 10-digit Indian phone numbers were found.',
+      );
+    }
+
+    const total = await this.leadModel.db
+      .collection(BLACKLIST_COLLECTION)
+      .countDocuments({ tenantId: tenantOid });
+
+    return { addedCount, updatedCount, skippedInvalid, total };
+  }
+
+  async removeBlacklistEntry(
+    auth: CallAuthContext,
+    id: string,
+    unblockLead = false,
+  ) {
+    if (!['owner', 'admin', 'manager', 'super_admin'].includes(auth.role)) {
+      throw new ForbiddenException(
+        'Only Owners, Admins, or Managers can remove numbers from Blacklist / DND.',
+      );
+    }
+    if (!Types.ObjectId.isValid(id)) {
+      throw new BadRequestException('Invalid blacklist entry ID.');
+    }
+
+    const tenantOid = new Types.ObjectId(auth.tenantId);
+    const col = this.leadModel.db.collection(BLACKLIST_COLLECTION);
+    const existing = await col.findOne({
+      _id: new Types.ObjectId(id),
+      tenantId: tenantOid,
+    });
+    if (!existing) {
+      throw new NotFoundException('Blacklist entry not found.');
+    }
+
+    await col.deleteOne({ _id: existing._id, tenantId: tenantOid });
+
+    if (unblockLead && existing.last10) {
+      const tailRx = new RegExp(`${String(existing.last10)}$`);
+      await this.leadModel
+        .updateMany(
+          {
+            tenantId: tenantOid,
+            $or: [
+              { normalizedPhone: String(existing.normalizedPhone || '') },
+              { phone: { $regex: tailRx } },
+            ],
+          },
+          { $set: { doNotCall: false }, $pull: { tags: 'DND' } },
+        )
+        .catch(() => {});
+    }
+
+    return { ok: true, id };
+  }
+
+  async getCallingSchedule(auth: CallAuthContext) {
+    const tenant = await this.tenantModel
+      .findById(auth.tenantId)
+      .select({ callingSchedule: 1 })
+      .lean()
+      .exec();
+    const schedule = normalizeCallingSchedule(tenant?.callingSchedule);
+    return {
+      schedule,
+      status: evaluateCallingWindow(schedule),
+    };
+  }
+
+  async updateCallingSchedule(
+    auth: CallAuthContext,
+    body: Partial<CallingScheduleConfig>,
+  ) {
+    if (!['owner', 'admin', 'super_admin'].includes(auth.role)) {
+      throw new ForbiddenException(
+        'Only workspace Owners or Admins can configure Calling Hours & Holidays.',
+      );
+    }
+    const tenant = await this.tenantModel.findById(auth.tenantId).exec();
+    if (!tenant) throw new NotFoundException('Tenant workspace not found.');
+
+    const next = normalizeCallingSchedule({
+      ...(tenant.callingSchedule || {}),
+      ...body,
+      updatedAt: new Date().toISOString(),
+      updatedByEmail: auth.email,
+    });
+
+    tenant.callingSchedule = next;
+    tenant.markModified('callingSchedule');
+    await tenant.save();
+
+    return {
+      schedule: next,
+      status: evaluateCallingWindow(next),
     };
   }
 }

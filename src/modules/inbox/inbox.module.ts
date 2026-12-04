@@ -103,6 +103,12 @@ export class SendInboxMessageSwaggerDto {
   isAiDrafted?: boolean;
 
   @ApiPropertyOptional({
+    description: 'When true, saves as an internal team whisper note with @mentions (never sent to buyer)',
+    default: false,
+  })
+  isInternal?: boolean;
+
+  @ApiPropertyOptional({
     description: 'Optional WhatsApp template ID used to compose this message',
   })
   templateId?: string;
@@ -829,6 +835,15 @@ export class InboxController {
     return this.inboxService.deleteTemplate(auth, templateId);
   }
 
+  @Get('mention-candidates')
+  @ApiOperation({ summary: 'List active teammates for @mention internal whispers' })
+  async listMentionCandidates(
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const auth = await this.inboxService.verifyAuth(authorization);
+    return this.inboxService.listMentionCandidates(auth);
+  }
+
   @Get('crm-entities')
   @ApiOperation({ summary: 'List Leads, Contacts, Deals & Tickets linkable to Inbox threads' })
   @ApiQuery({ name: 'search', required: false, description: 'Filter CRM records by name, company, or phone' })
@@ -873,6 +888,20 @@ export class InboxController {
   ) {
     const auth = await this.inboxService.verifyAuth(authorization);
     return this.inboxService.sendMessage(auth, id, body);
+  }
+
+  @Post(':id/messages/:messageId/transcribe')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Transcribe an audio/voice message in the conversation thread and store transcript',
+  })
+  async transcribeMessage(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+  ) {
+    const auth = await this.inboxService.verifyAuth(authorization);
+    return this.inboxService.transcribeThreadMessage(auth, id, messageId);
   }
 
   @Post(':id/read')

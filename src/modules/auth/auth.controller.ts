@@ -501,6 +501,31 @@ export class AuthController {
     return this.authService.getGoogleAuthConfig();
   }
 
+  @Post('complete-onboarding')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Complete Step-2 workspace & user profile onboarding after signup',
+    description:
+      'Saves companyName, teamSize, yourRole, businessMode, businessEmail, phone & city, and sets onboardingCompleted=true. Requires companyName and valid businessEmail for Company Owners.',
+  })
+  async completeOnboarding(
+    @Headers('authorization') authorization: string | undefined,
+    @Body()
+    body: {
+      yourRole: string;
+      companyName?: string;
+      businessEmail?: string;
+      phone?: string;
+      teamSize?: string;
+      businessMode?: WorkspaceBusinessMode;
+      city?: string;
+      logoUrl?: string;
+    },
+  ) {
+    return this.authService.completeOnboarding(authorization, body);
+  }
+
   @Post('google')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

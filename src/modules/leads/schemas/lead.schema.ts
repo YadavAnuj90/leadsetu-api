@@ -22,6 +22,7 @@ export type LeadSource =
   | 'google_ads'
   | 'website'
   | 'referral'
+  | 'csv_broadcast'
   | 'manual';
 
 export interface MetaLeadData {
@@ -94,6 +95,7 @@ export class Lead {
       'google_ads',
       'website',
       'referral',
+      'csv_broadcast',
       'manual',
     ],
   })
@@ -153,6 +155,15 @@ export class Lead {
 
   @Prop({ type: Boolean, default: false, index: true })
   doNotCall?: boolean;
+
+  @Prop({ trim: true, default: '', index: true })
+  dialerLockedByUserId?: string;
+
+  @Prop({ trim: true, default: '' })
+  dialerLockedByName?: string;
+
+  @Prop({ trim: true, default: '' })
+  dialerLockExpiresAt?: string;
 
   @Prop({ trim: true, default: '', index: true })
   adPlatform?: string;

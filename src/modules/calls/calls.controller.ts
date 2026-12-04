@@ -1,10 +1,12 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Post,
   Query,
@@ -20,14 +22,19 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { CallsGateway } from './calls.gateway';
 import { CallsService } from './calls.service';
 import {
   CallTelemetrySnapshotDto,
+  ClaimPowerQueueLeadDto,
   CreateCallShareLinkDto,
+  InitiateBridgeDialDto,
   LogSimCallDto,
   PowerDialOutcomeDto,
   PublicCallCallbackDto,
+  ReleasePowerQueueLeadDto,
   SaveCallDispositionDto,
+  UpdateCloudTelephonyConfigDto,
   UploadCallRecordingDto,
 } from './dto/calls.dto';
 
@@ -35,7 +42,10 @@ import {
 @ApiBearerAuth('access-token')
 @Controller('calls')
 export class CallsController {
-  constructor(private readonly callsService: CallsService) {}
+  constructor(
+    private readonly callsService: CallsService,
+    @Optional() private readonly callsGateway?: CallsGateway,
+  ) {}
 
   @Get('ice-servers')
   @ApiOperation({
@@ -191,16 +201,58 @@ export class CallsController {
   @Get('power-queue')
   @ApiOperation({
     summary:
-      'Fetch prioritized BPO Power Dialer queue (due RNR/Callback retries first, then AI-sorted fresh leads)',
+      'Fetch prioritized Progressive / Power Dialer queue (respects multi-rep claim locks, filters, and WhatsApp call permissions)',
   })
   @ApiQuery({ name: 'onlyDue', required: false, enum: ['true', 'false'] })
   @ApiQuery({ name: 'limit', required: false, example: 50 })
+  @ApiQuery({ name: 'source', required: false, example: 'indiamart' })
+  @ApiQuery({ name: 'city', required: false, example: 'Noida' })
+  @ApiQuery({ name: 'minAiScore', required: false, example: 70 })
+  @ApiQuery({ name: 'bucket', required: false, enum: ['all', 'due_retry', 'fresh'] })
   async getPowerQueue(
     @Headers('authorization') authorization: string | undefined,
-    @Query() query: { onlyDue?: string; limit?: string },
+    @Query()
+    query: {
+      onlyDue?: string;
+      limit?: string;
+      source?: string;
+      city?: string;
+      minAiScore?: string;
+      bucket?: string;
+    },
   ) {
     const auth = await this.callsService.verifyAuthHeader(authorization);
     return this.callsService.getPowerQueue(auth, query);
+  }
+
+  @Post('power-queue/claim')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Atomically claim a lead in the Progressive Dialer queue (5-min TTL lock to prevent multi-rep collisions)',
+  })
+  @ApiBody({ type: ClaimPowerQueueLeadDto })
+  async claimPowerQueueLead(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() dto: ClaimPowerQueueLeadDto,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.claimPowerQueueLead(auth, dto);
+  }
+
+  @Post('power-queue/release')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Release Progressive Dialer lead claim lock(s) held by the current agent',
+  })
+  @ApiBody({ type: ReleasePowerQueueLeadDto })
+  async releasePowerQueueLock(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() dto: ReleasePowerQueueLeadDto,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.releasePowerQueueLock(auth, dto);
   }
 
   @Post('power-dial-outcome')
@@ -216,6 +268,139 @@ export class CallsController {
   ) {
     const auth = await this.callsService.verifyAuthHeader(authorization);
     return this.callsService.recordPowerDialOutcome(auth, dto);
+  }
+
+  @Get('guardrails/blacklist')
+  @ApiOperation({ summary: 'List workspace Blacklist / DND protected phone numbers' })
+  async getBlacklist(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('search') search?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.getBlacklistEntries(auth, { search, limit });
+  }
+
+  @Post('guardrails/blacklist')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Add single or bulk phone numbers to Blacklist / DND Vault' })
+  async addBlacklist(
+    @Headers('authorization') authorization: string | undefined,
+    @Body()
+    body: {
+      phone?: string;
+      name?: string;
+      reason?: string;
+      entries?: Array<{ phone: string; name?: string; reason?: string }>;
+    },
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.addBlacklistEntries(auth, body);
+  }
+
+  @Delete('guardrails/blacklist/:id')
+  @ApiOperation({ summary: 'Remove a number from Blacklist / DND Vault' })
+  async removeBlacklist(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+    @Query('unblockLead') unblockLead?: string,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.removeBlacklistEntry(
+      auth,
+      id,
+      unblockLead === 'true',
+    );
+  }
+
+  @Get('guardrails/schedule')
+  @ApiOperation({ summary: 'Get Calling Hours, Working Days & Holidays guardrail status (IST)' })
+  async getCallingSchedule(
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.getCallingSchedule(auth);
+  }
+
+  @Post('guardrails/schedule')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Update Calling Hours, Working Days & Holidays guardrail settings' })
+  async updateCallingSchedule(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.updateCallingSchedule(auth, body);
+  }
+
+  @Get('telephony/config')
+  @ApiOperation({
+    summary:
+      'Get workspace Cloud Telephony Bridge config (Exotel / Tata Tele / Twilio) with masked secrets',
+  })
+  async getTelephonyConfig(
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.getCloudTelephonyConfig(auth);
+  }
+
+  @Post('telephony/config')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Configure workspace Cloud Telephony provider credentials (Exotel / Tata Tele / Twilio)',
+  })
+  @ApiBody({ type: UpdateCloudTelephonyConfigDto })
+  async updateTelephonyConfig(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() dto: UpdateCloudTelephonyConfigDto,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    return this.callsService.updateCloudTelephonyConfig(auth, dto);
+  }
+
+  @Post('dial-bridge')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Path 2 Cloud-Telephony Progressive Bridge: invoke configured Exotel/Tata Tele/Twilio adapter to connect Agent -> Buyer',
+  })
+  @ApiBody({ type: InitiateBridgeDialDto })
+  async initiateBridgeDial(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() dto: InitiateBridgeDialDto,
+    @Req() req?: Request,
+  ) {
+    const auth = await this.callsService.verifyAuthHeader(authorization);
+    const proto = String(req?.headers?.['x-forwarded-proto'] || req?.protocol || 'http');
+    const host = String(req?.headers?.host || '');
+    const baseUrl = host ? `${proto}://${host}` : undefined;
+    return this.callsService.initiateBridgeDial(auth, dto, baseUrl);
+  }
+
+  @Post('telephony/webhook/:provider')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Unified Cloud-Telephony webhook endpoint normalizing Exotel, Tata Tele & Twilio call events and emitting WebSocket updates',
+  })
+  async receiveTelephonyWebhook(
+    @Param('provider') provider: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const res = await this.callsService.handleTelephonyWebhook(provider, body || {});
+    if (res.matched && res.tenantId && res.callId) {
+      this.callsGateway?.emitTelephonyStatus(res.tenantId, res.callerId, {
+        callId: res.callId,
+        provider: res.provider || provider,
+        providerCallSid: res.providerCallSid || '',
+        status: res.status || 'completed',
+        durationSeconds: res.durationSeconds || 0,
+        recordingUrl: res.recordingUrl,
+      });
+    }
+    return res;
   }
 
   @Get('public/link/:token')

@@ -24,6 +24,7 @@ import {
   CreateCampaignDto,
   PreviewAudienceDto,
   RetargetCampaignDto,
+  SendTestBroadcastDto,
   UpdateCampaignDto,
 } from './dto/campaigns.dto';
 import { CampaignsService } from './campaigns.service';
@@ -64,6 +65,7 @@ export class CampaignsController {
       'b2b_accounts',
       'b2c_consumers',
       'delivered_customers',
+      'csv_upload',
     ],
     description: 'Filter by target audience segment',
   })
@@ -113,6 +115,21 @@ export class CampaignsController {
     return this.campaignsService.previewAudience(auth, dto);
   }
 
+  @Post('send-test')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Send a 1-click test WhatsApp preview to your own number before blasting an audience',
+  })
+  @ApiBody({ type: SendTestBroadcastDto })
+  async sendTest(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() dto: SendTestBroadcastDto,
+  ) {
+    const auth = await this.campaignsService.verifyAuth(authorization);
+    return this.campaignsService.sendTestBroadcast(auth, dto);
+  }
+
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
@@ -147,6 +164,20 @@ export class CampaignsController {
   ) {
     const auth = await this.campaignsService.verifyAuth(authorization);
     return this.campaignsService.launchCampaign(auth, id);
+  }
+
+  @Post(':id/retry-failed')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Retry only failed recipients in a completed broadcast campaign',
+  })
+  @ApiParam({ name: 'id', description: 'Unique campaign record ID' })
+  async retryFailed(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const auth = await this.campaignsService.verifyAuth(authorization);
+    return this.campaignsService.retryFailedRecipients(auth, id);
   }
 
   @Post(':id/retarget-non-responders')

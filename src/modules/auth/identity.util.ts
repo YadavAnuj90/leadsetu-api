@@ -349,6 +349,60 @@ export function decryptSecret(stored?: string, seed?: string): string {
   }
 }
 
+export const FREE_SANDBOX_TRIAL_DAYS = 12;
+export const FREE_SANDBOX_AI_COINS = 25;
+export const FREE_SANDBOX_WA_MESSAGES = 15;
+export const FREE_SANDBOX_MAX_LEADS = 100;
+export const FREE_SANDBOX_MAX_SEATS = 2;
+
+export const FREE_SANDBOX_UNLOCKED_FEATURES = new Set<string>([
+  'aiScoring',
+  'whatsappCloud',
+  'gstBilling',
+  'slaTickets',
+  'documentVault',
+]);
+
+export function resolveWorkspaceSubscriptionState(tenant: {
+  hasPaidPlan?: boolean;
+  status?: string;
+  trialEndsAt?: string;
+  isPlatformHq?: boolean;
+}) {
+  const hasPaidPlan = tenant.hasPaidPlan !== false;
+  const trialEndsAt = String(tenant.trialEndsAt || '').trim();
+  const expiresMs = trialEndsAt ? Date.parse(trialEndsAt) : NaN;
+  const hasValidExpiry = Boolean(trialEndsAt) && Number.isFinite(expiresMs);
+  const daysUntilExpiry = hasValidExpiry
+    ? Math.ceil((expiresMs - Date.now()) / 86400000)
+    : null;
+  const isTrialSandbox =
+    !tenant.isPlatformHq && !hasPaidPlan && tenant.status === 'trial';
+  const isTrialActive =
+    isTrialSandbox && hasValidExpiry && Date.now() <= expiresMs;
+  const requiresPayment =
+    !tenant.isPlatformHq &&
+    !hasPaidPlan &&
+    tenant.status !== 'active' &&
+    !isTrialActive;
+  const planExpired =
+    !tenant.isPlatformHq &&
+    (requiresPayment ||
+      tenant.status === 'suspended' ||
+      (hasValidExpiry && Date.now() > expiresMs));
+
+  return {
+    hasPaidPlan,
+    trialEndsAt,
+    hasValidExpiry,
+    daysUntilExpiry,
+    isTrialSandbox,
+    isTrialActive,
+    requiresPayment,
+    planExpired,
+  };
+}
+
 export function maskSecret(plain?: string): string {
   const val = String(plain || '').trim();
   if (!val) return '';

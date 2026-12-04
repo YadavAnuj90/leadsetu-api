@@ -23,12 +23,15 @@ import {
   TenantDocument,
 } from '../auth/schemas/tenant.schema';
 import {
+  FREE_SANDBOX_MAX_SEATS,
+  FREE_SANDBOX_UNLOCKED_FEATURES,
   decryptSecret,
   encryptSecret,
   generateAccountId,
   generateUserCode,
   hashSecret,
   maskSecret,
+  resolveWorkspaceSubscriptionState,
   verifySecret,
 } from '../auth/identity.util';
 import { PLAN_CATALOG } from '../tenants/tenants.service';
@@ -84,6 +87,7 @@ import {
   resolveEffectiveAiProviderConfig,
   resolveEffectiveGstinProviderConfig,
 } from './platform-vaults.util';
+import { computeTwoBucketAiBalance } from '../ai-bridge/ai-coin-policy.util';
 import { validateGstinChecksum } from '../leads/gstin.util';
 import {
   BulkManageAiAuthorityDto,
@@ -451,6 +455,11 @@ export class SuperAdminService implements OnModuleInit {
     const defaultPlanFeatures = (DEFAULT_PLAN_MATRIX[tenant.plan] || DEFAULT_PLAN_MATRIX.growth)
       .features as Record<string, boolean | undefined>;
 
+    const isUnpaidTrialSandbox =
+      !tenant.isPlatformHq &&
+      tenant.hasPaidPlan === false &&
+      tenant.status === 'trial';
+
     for (const spec of PLATFORM_FEATURE_CATALOG) {
       if (isKilledGlobally(spec.key)) {
         result[spec.key] = { enabled: false, source: 'kill_switch' };
@@ -459,10 +468,13 @@ export class SuperAdminService implements OnModuleInit {
       const storedPlanVal = (planSpec.features as Record<string, boolean | undefined> | undefined)?.[
         spec.key
       ];
-      const baseEnabled =
+      let baseEnabled =
         typeof storedPlanVal === 'boolean'
           ? storedPlanVal
           : Boolean(defaultPlanFeatures?.[spec.key]);
+      if (isUnpaidTrialSandbox && !FREE_SANDBOX_UNLOCKED_FEATURES.has(spec.key)) {
+        baseEnabled = false;
+      }
       if (typeof overrides[spec.key] === 'boolean') {
         result[spec.key] = {
           enabled: Boolean(overrides[spec.key]),
@@ -493,12 +505,7 @@ export class SuperAdminService implements OnModuleInit {
     }
 
     const kills = config.globalKillSwitches || DEFAULT_GLOBAL_KILL_SWITCHES;
-    const trialEndsAt = String(tenant.trialEndsAt || '').trim();
-    const expiresMs = trialEndsAt ? Date.parse(trialEndsAt) : NaN;
-    const planExpired =
-      !tenant.isPlatformHq &&
-      (tenant.status === 'suspended' ||
-        (Boolean(trialEndsAt) && Number.isFinite(expiresMs) && Date.now() > expiresMs));
+    const sub = resolveWorkspaceSubscriptionState(tenant);
 
     return {
       effectiveFeatures,
@@ -506,7 +513,10 @@ export class SuperAdminService implements OnModuleInit {
       globalKillSwitches: kills,
       maintenanceMode: Boolean(config.maintenanceMode),
       maintenanceBanner: config.maintenanceBanner || '',
-      planExpired,
+      planExpired: sub.planExpired,
+      isTrialSandbox: sub.isTrialSandbox,
+      isTrialActive: sub.isTrialActive,
+      hasPaidPlan: sub.hasPaidPlan,
       blockCsvExport: Boolean(
         kills.bulkExportsEnabled === false ||
           tenant.securityPolicy?.lockAgentExport ||
@@ -623,12 +633,67 @@ export class SuperAdminService implements OnModuleInit {
     const planSpec =
       config.planMatrix?.[tenant.plan] || PLAN_CATALOG[tenant.plan] || DEFAULT_PLAN_MATRIX.growth;
     const isAi = resource === 'ai';
-    const limit = isAi
-      ? (tenant.quotas?.maxMonthlyAiCalls ?? planSpec.maxMonthlyAiCalls ?? 2500)
-      : (tenant.quotas?.maxMonthlyWhatsapp ?? planSpec.maxMonthlyWhatsapp ?? 5000);
-    const currentUsed = isAi
-      ? (tenant.quotas?.aiCallsUsed ?? 0)
-      : (tenant.quotas?.whatsappUsed ?? 0);
+
+    if (isAi) {
+      const balance = computeTwoBucketAiBalance({
+        plan: tenant.plan,
+        quotas: tenant.quotas,
+      });
+      const totalLimit = balance.planCoinsLimit + balance.walletCoinsRemaining;
+      const totalUsed = balance.planCoinsUsed;
+
+      if (totalLimit <= 0 || balance.totalCoinsRemaining < cleanUnits) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            error: 'Too Many Requests',
+            code: 'QUOTA_EXCEEDED',
+            resource,
+            used: totalUsed,
+            limit: totalLimit,
+            message: `AI Coins balance exhausted (${balance.totalCoinsRemaining} Coins left). Purchase an AI Coin Top-Up Pack in Settings -> Billing to continue.`,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const takeFromPlan = Math.min(balance.planCoinsRemaining, cleanUnits);
+      const takeFromWallet = Math.max(0, cleanUnits - takeFromPlan);
+      const nextWallet = Math.max(0, balance.walletCoinsRemaining - takeFromWallet);
+      const costDelta = Number((cleanUnits * AI_UNIT_COST_INR).toFixed(2));
+
+      await this.tenantModel
+        .updateOne(
+          { _id: tenant._id },
+          {
+            $inc: {
+              ...(takeFromPlan > 0 ? { 'quotas.aiCallsUsed': takeFromPlan } : {}),
+              'quotas.aiCostInr': costDelta,
+            },
+            ...(takeFromWallet > 0
+              ? {
+                  $set: {
+                    'quotas.aiWalletCoins': nextWallet,
+                    'quotas.addonAiCalls': nextWallet,
+                  },
+                }
+              : {}),
+          },
+        )
+        .exec();
+
+      const nextUsed = totalUsed + takeFromPlan;
+      const pct = totalLimit > 0 ? Math.round(((totalLimit - (balance.totalCoinsRemaining - cleanUnits)) / totalLimit) * 100) : 0;
+      return {
+        used: nextUsed,
+        limit: totalLimit,
+        pct,
+        warning80: pct >= 80,
+      };
+    }
+
+    const limit = tenant.quotas?.maxMonthlyWhatsapp ?? planSpec.maxMonthlyWhatsapp ?? 5000;
+    const currentUsed = tenant.quotas?.whatsappUsed ?? 0;
 
     if (limit <= 0 || currentUsed + cleanUnits > limit) {
       throw new HttpException(
@@ -711,6 +776,9 @@ export class SuperAdminService implements OnModuleInit {
   private resolveSeatLimit(tenant: TenantDocument, config: PlatformConfigDocument): number {
     if (typeof tenant.seatLimitOverride === 'number' && tenant.seatLimitOverride > 0) {
       return tenant.seatLimitOverride;
+    }
+    if (!tenant.isPlatformHq && tenant.hasPaidPlan === false && tenant.status === 'trial') {
+      return FREE_SANDBOX_MAX_SEATS;
     }
     return (
       config.planMatrix?.[tenant.plan]?.seatLimit ||
@@ -1193,6 +1261,9 @@ export class SuperAdminService implements OnModuleInit {
       }
       changes.push(`status: ${tenant.status} -> ${dto.status}`);
       tenant.status = dto.status;
+      if (dto.status === 'active') {
+        tenant.hasPaidPlan = true;
+      }
       if (!tenant.securityPolicy) {
         tenant.securityPolicy = {
           enforcePhoneMasking: false,
@@ -2012,6 +2083,7 @@ export class SuperAdminService implements OnModuleInit {
 
     tenant.plan = dto.plan;
     tenant.status = 'active';
+    tenant.hasPaidPlan = true;
     tenant.trialEndsAt = periodEnd.toISOString();
     tenant.quotas = {
       ...(tenant.quotas || { aiCallsUsed: 0, whatsappUsed: 0 }),

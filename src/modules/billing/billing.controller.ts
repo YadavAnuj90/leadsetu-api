@@ -5,6 +5,7 @@
   Headers,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Query,
   Req,
@@ -26,6 +27,7 @@ import {
   ValidateCouponDto,
   VerifyCheckoutPaymentDto,
 } from './billing.service';
+import type { AiControlPolicy } from '../ai-bridge/ai-coin-policy.util';
 
 @ApiTags('15. SaaS Billing, Razorpay Checkout & Webhooks')
 @Controller('billing')
@@ -52,6 +54,29 @@ export class BillingController {
   async getUsage(@Headers('authorization') authorization?: string) {
     const auth = await this.billingService.verifyAuth(authorization);
     return this.billingService.getUsageDashboard(auth);
+  }
+
+  @Get('ai-policy')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Get workspace consent-first AI Coin & automation controls',
+  })
+  async getAiPolicy(@Headers('authorization') authorization?: string) {
+    const auth = await this.billingService.verifyAuth(authorization);
+    return this.billingService.getAiControlPolicy(auth);
+  }
+
+  @Patch('ai-policy')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Update workspace consent-first AI Coin & automation toggles (Owner/Admin)',
+  })
+  async updateAiPolicy(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: Partial<AiControlPolicy>,
+  ) {
+    const auth = await this.billingService.verifyAuth(authorization);
+    return this.billingService.updateAiControlPolicy(auth, body || {});
   }
 
   @Get('proration')

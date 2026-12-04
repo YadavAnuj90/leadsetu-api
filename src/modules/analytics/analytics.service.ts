@@ -344,11 +344,11 @@ export class AnalyticsService {
 
     // 7. Deal Stage Funnel
     const stagesOrder = [
-      { stage: 'qualified', label: 'Qualified (25%)' },
-      { stage: 'discovery', label: 'Discovery (45%)' },
-      { stage: 'proposal', label: 'Proposal Sent (65%)' },
-      { stage: 'negotiation', label: 'Negotiation (85%)' },
-      { stage: 'won', label: 'Closed Won (100%)' },
+      { stage: 'qualified', label: 'Qualified', winProbability: 25 },
+      { stage: 'discovery', label: 'Discovery', winProbability: 45 },
+      { stage: 'proposal', label: 'Proposal Sent', winProbability: 65 },
+      { stage: 'negotiation', label: 'Negotiation', winProbability: 85 },
+      { stage: 'won', label: 'Closed Won', winProbability: 100 },
     ];
 
     const stageFunnel = stagesOrder.map((st) => {
@@ -356,6 +356,7 @@ export class AnalyticsService {
       return {
         stage: st.stage,
         label: st.label,
+        winProbability: st.winProbability,
         count: stageDeals.length,
         value: stageDeals.reduce((s, d) => s + (Number(d.value) || 0), 0),
       };

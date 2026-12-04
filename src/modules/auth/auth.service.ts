@@ -18,6 +18,9 @@ import { Tenant, TenantDocument } from './schemas/tenant.schema';
 import { SuperAdminService } from '../super-admin/super-admin.service';
 import { isIpAllowed } from '../super-admin/tenant-security.guard';
 import {
+  FREE_SANDBOX_AI_COINS,
+  FREE_SANDBOX_TRIAL_DAYS,
+  FREE_SANDBOX_WA_MESSAGES,
   decryptSecret,
   encryptSecret,
   generateAccountId,
@@ -25,6 +28,7 @@ import {
   hashSecret,
   normalizeIndianPhone,
   normalizeUserFeatureAccess,
+  resolveWorkspaceSubscriptionState,
   sanitizeOrganizationLogoUrl,
   sha256Hex,
   verifySecret,
@@ -133,26 +137,46 @@ export class AuthService {
   }
 
   private buildExpiryPayload(tenant: TenantDocument) {
-    const trialEndsAt = String(tenant.trialEndsAt || '').trim();
-    const expiresMs = trialEndsAt ? Date.parse(trialEndsAt) : NaN;
-    const hasValidExpiry = Boolean(trialEndsAt) && Number.isFinite(expiresMs);
-    const daysUntilExpiry = hasValidExpiry
-      ? Math.ceil((expiresMs - Date.now()) / 86400000)
-      : null;
-    const planExpired =
-      !tenant.isPlatformHq &&
-      (tenant.status === 'suspended' ||
-        (hasValidExpiry && Date.now() > expiresMs));
-
+    const sub = resolveWorkspaceSubscriptionState(tenant);
     return {
-      trialEndsAt,
-      planExpired,
-      daysUntilExpiry,
+      hasPaidPlan: sub.hasPaidPlan,
+      isTrialSandbox: sub.isTrialSandbox,
+      isTrialActive: sub.isTrialActive,
+      requiresPayment: sub.requiresPayment,
+      trialEndsAt: sub.trialEndsAt,
+      planExpired: sub.planExpired,
+      daysUntilExpiry: sub.daysUntilExpiry,
     };
   }
 
   private async issueTokens(user: UserDocument, tenant: TenantDocument) {
     await this.ensureIdentityCodes(user, tenant);
+    // Backfill 12-day sandbox window if a freshly created unpaid trial workspace lacks trialEndsAt
+    if (
+      !tenant.isPlatformHq &&
+      tenant.hasPaidPlan === false &&
+      tenant.status === 'trial' &&
+      !String(tenant.trialEndsAt || '').trim()
+    ) {
+      const trialEnd = new Date(
+        Date.now() + FREE_SANDBOX_TRIAL_DAYS * 86400_000,
+      ).toISOString();
+      tenant.trialEndsAt = trialEnd;
+      if (!tenant.quotas?.maxMonthlyAiCalls) {
+        tenant.quotas = {
+          ...(tenant.quotas || {
+            maxMonthlyAiCalls: FREE_SANDBOX_AI_COINS,
+            maxMonthlyWhatsapp: FREE_SANDBOX_WA_MESSAGES,
+            aiCallsUsed: 0,
+            whatsappUsed: 0,
+            maxStorageMb: 512,
+          }),
+          maxMonthlyAiCalls: FREE_SANDBOX_AI_COINS,
+          maxMonthlyWhatsapp: FREE_SANDBOX_WA_MESSAGES,
+        };
+      }
+      await tenant.save();
+    }
 
     const payload = {
       sub: user._id.toString(),
@@ -232,6 +256,7 @@ export class AuthService {
         phone: user.phone || '',
         role: user.role,
         departmentPreset: user.departmentPreset || 'sales',
+        jobRoleLabel: user.jobRoleLabel || '',
         permissions: user.permissions || [],
         featureAccess: normalizedFeatures,
         territory: user.territory || '',
@@ -269,6 +294,8 @@ export class AuthService {
         ),
         blockAgentExport: effectiveState?.blockCsvExport ?? (tenant.blockAgentExport ?? true),
         businessMode: tenant.businessMode || 'b2b',
+        teamSize: tenant.teamSize || '',
+        onboardingCompleted: tenant.onboardingCompleted ?? true,
         hiddenNavModules: Array.isArray(tenant.hiddenNavModules)
           ? tenant.hiddenNavModules
           : [],
@@ -324,9 +351,6 @@ export class AuthService {
       throw new ConflictException('An account with this email already exists. Please sign in.');
     }
 
-    const trialDays = platformConfig?.defaultTrialDays || 14;
-    const trialEndsAt = new Date(Date.now() + trialDays * 86400000).toISOString();
-
     const cleanCompanyName = input.companyName?.trim() || '';
     const sanitizedLogo = sanitizeOrganizationLogoUrl(input.logoUrl);
     const cleanLogoUrl = sanitizedLogo
@@ -343,12 +367,27 @@ export class AuthService {
       logoUrl: cleanLogoUrl,
       slug: this.generateSlug(cleanCompanyName || 'workspace'),
       accountId: await generateAccountId(this.tenantModel),
-      plan: 'growth',
+      plan: 'starter',
       status: 'trial',
-      trialEndsAt,
+      hasPaidPlan: false,
+      trialEndsAt: new Date(
+        Date.now() + FREE_SANDBOX_TRIAL_DAYS * 86400_000,
+      ).toISOString(),
       city: input.city?.trim() || '',
       businessMode,
+      onboardingCompleted: false,
       hiddenNavModules: DEFAULT_HIDDEN_MODULES_BY_MODE[businessMode] || [],
+      quotas: {
+        maxMonthlyAiCalls: FREE_SANDBOX_AI_COINS,
+        maxMonthlyWhatsapp: FREE_SANDBOX_WA_MESSAGES,
+        aiCallsUsed: 0,
+        whatsappUsed: 0,
+        maxStorageMb: 512,
+        aiWalletCoins: 0,
+        addonAiCalls: 0,
+        addonWhatsapp: 0,
+        aiCoinLedger: [],
+      },
     });
 
     const user = await this.userModel.create({
@@ -530,6 +569,7 @@ export class AuthService {
         phone: user.phone || '',
         role: user.role,
         departmentPreset: user.departmentPreset || 'sales',
+        jobRoleLabel: user.jobRoleLabel || '',
         permissions: user.permissions || [],
         featureAccess: normalizedFeatures,
         territory: user.territory || '',
@@ -570,6 +610,8 @@ export class AuthService {
             ),
             blockAgentExport: effectiveState?.blockCsvExport ?? (tenant.blockAgentExport ?? true),
             businessMode: tenant.businessMode || 'b2b',
+            teamSize: tenant.teamSize || '',
+            onboardingCompleted: tenant.onboardingCompleted ?? true,
             hiddenNavModules: Array.isArray(tenant.hiddenNavModules)
               ? tenant.hiddenNavModules
               : [],
@@ -857,6 +899,122 @@ export class AuthService {
       user.leaveNote = input.leaveNote.trim();
     }
     await user.save();
+    return this.getProfileFromToken(authHeader);
+  }
+
+  async completeOnboarding(
+    authHeader: string | undefined,
+    input: {
+      yourRole: string;
+      companyName?: string;
+      businessEmail?: string;
+      phone?: string;
+      teamSize?: string;
+      businessMode?: WorkspaceBusinessMode;
+      city?: string;
+      logoUrl?: string;
+    },
+  ) {
+    const profile = await this.getProfileFromToken(authHeader);
+    const [user, tenant] = await Promise.all([
+      this.userModel.findById(profile.user.id).exec(),
+      this.tenantModel.findById(profile.user.tenantId).exec(),
+    ]);
+    if (!user || !tenant) {
+      throw new UnauthorizedException('Workspace session not found.');
+    }
+
+    const roleKey = String(input.yourRole || '').trim().toLowerCase();
+    if (!roleKey) {
+      throw new BadRequestException('Please select your role in the company.');
+    }
+    const isCompanyOwner =
+      roleKey === 'company_owner' ||
+      roleKey === 'owner' ||
+      roleKey === 'founder';
+
+    const cleanCompany = String(input.companyName || '').trim();
+    const cleanBusinessEmail = String(input.businessEmail || '')
+      .trim()
+      .toLowerCase();
+    const cleanTeamSize = String(input.teamSize || '').trim();
+    const rawPhone = String(input.phone || '').trim();
+    const cleanCity = String(input.city || '').trim();
+
+    if (isCompanyOwner) {
+      if (!cleanCompany) {
+        throw new BadRequestException(
+          'Company Name is required for Company Owners.',
+        );
+      }
+      if (!cleanBusinessEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanBusinessEmail)) {
+        throw new BadRequestException(
+          'A valid Business Email is required for Company Owners.',
+        );
+      }
+    }
+
+    if (!cleanTeamSize) {
+      throw new BadRequestException('Please choose your Team Size.');
+    }
+
+    const normalizedPhone = rawPhone ? normalizeIndianPhone(rawPhone) : null;
+    if (!normalizedPhone && rawPhone.replace(/\D/g, '').length < 10) {
+      throw new BadRequestException(
+        'Please enter a valid 10-digit Phone / WhatsApp Number.',
+      );
+    }
+    const finalPhone = normalizedPhone || rawPhone;
+
+    const ROLE_LABEL_MAP: Record<
+      string,
+      { label: string; dept: UserDocument['departmentPreset'] }
+    > = {
+      company_owner: { label: 'Company Owner / Founder', dept: 'executive' },
+      sales_head: { label: 'Head of Sales / VP', dept: 'sales' },
+      operations_admin: { label: 'Operations & Admin', dept: 'operations' },
+      sales_manager: { label: 'Sales Manager', dept: 'sales' },
+      team_member: { label: 'Sales Executive / Rep', dept: 'sales' },
+    };
+    const roleMeta = ROLE_LABEL_MAP[roleKey] || {
+      label: input.yourRole.trim(),
+      dept: 'executive',
+    };
+
+    const nextMode = normalizeBusinessMode(input.businessMode || tenant.businessMode);
+
+    if (cleanCompany) {
+      tenant.companyName = cleanCompany;
+      tenant.name = cleanCompany;
+    }
+    if (cleanBusinessEmail) {
+      tenant.email = cleanBusinessEmail;
+    }
+    tenant.phone = finalPhone;
+    tenant.teamSize = cleanTeamSize;
+    tenant.businessMode = nextMode;
+    tenant.hiddenNavModules = [
+      ...(DEFAULT_HIDDEN_MODULES_BY_MODE[nextMode] || []),
+    ];
+    if (cleanCity) tenant.city = cleanCity;
+
+    if (input.logoUrl !== undefined) {
+      const sanitizedLogo = sanitizeOrganizationLogoUrl(input.logoUrl);
+      if (sanitizedLogo) {
+        tenant.logoUrl = await uploadToCloudinary(sanitizedLogo, {
+          folder: 'leadsetu/org-logos',
+          publicId: `tenant-${tenant._id.toString()}`,
+          resourceType: 'image',
+        });
+      }
+    }
+    tenant.onboardingCompleted = true;
+
+    user.phone = finalPhone;
+    user.jobRoleLabel = roleMeta.label;
+    user.departmentPreset = roleMeta.dept;
+
+    await Promise.all([tenant.save(), user.save()]);
     return this.getProfileFromToken(authHeader);
   }
 
@@ -1205,8 +1363,24 @@ export class AuthService {
       companyName,
       slug: this.generateSlug(companyName),
       city: '',
-      plan: 'growth',
+      plan: 'starter',
       status: 'trial',
+      hasPaidPlan: false,
+      trialEndsAt: new Date(
+        Date.now() + FREE_SANDBOX_TRIAL_DAYS * 86400_000,
+      ).toISOString(),
+      onboardingCompleted: false,
+      quotas: {
+        maxMonthlyAiCalls: FREE_SANDBOX_AI_COINS,
+        maxMonthlyWhatsapp: FREE_SANDBOX_WA_MESSAGES,
+        aiCallsUsed: 0,
+        whatsappUsed: 0,
+        maxStorageMb: 512,
+        aiWalletCoins: 0,
+        addonAiCalls: 0,
+        addonWhatsapp: 0,
+        aiCoinLedger: [],
+      },
     });
 
     user = await this.userModel.create({

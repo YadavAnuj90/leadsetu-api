@@ -160,7 +160,7 @@ export const DEFAULT_PLAN_MATRIX: Record<
     monthlyPrice: 999,
     annualPrice: 9590,
     seatLimit: 4,
-    maxMonthlyAiCalls: 500,
+    maxMonthlyAiCalls: 300,
     maxMonthlyWhatsapp: 1000,
     maxStorageMb: 512,
     features: {
@@ -188,7 +188,7 @@ export const DEFAULT_PLAN_MATRIX: Record<
     monthlyPrice: 2399,
     annualPrice: 23030,
     seatLimit: 12,
-    maxMonthlyAiCalls: 5000,
+    maxMonthlyAiCalls: 1500,
     maxMonthlyWhatsapp: 10000,
     maxStorageMb: 2048,
     features: {
@@ -216,7 +216,7 @@ export const DEFAULT_PLAN_MATRIX: Record<
     monthlyPrice: 5499,
     annualPrice: 52790,
     seatLimit: 50,
-    maxMonthlyAiCalls: 50000,
+    maxMonthlyAiCalls: 4000,
     maxMonthlyWhatsapp: 100000,
     maxStorageMb: 10240,
     features: {

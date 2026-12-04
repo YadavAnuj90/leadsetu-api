@@ -120,8 +120,18 @@ export class CallLog {
   @Prop({ trim: true, default: '' })
   endReason!: string;
 
-  @Prop({ default: 'webrtc', enum: ['webrtc', 'sim_mobile'], index: true })
-  callChannel!: 'webrtc' | 'sim_mobile';
+  @Prop({
+    default: 'webrtc',
+    enum: ['webrtc', 'sim_mobile', 'whatsapp_voice', 'cloud_telephony'],
+    index: true,
+  })
+  callChannel!: 'webrtc' | 'sim_mobile' | 'whatsapp_voice' | 'cloud_telephony';
+
+  @Prop({ trim: true, default: '' })
+  telephonyProvider?: string;
+
+  @Prop({ trim: true, default: '', index: true })
+  providerCallSid?: string;
 
   @Prop({ default: 'agent', enum: ['agent', 'customer'] })
   callerType!: 'agent' | 'customer';

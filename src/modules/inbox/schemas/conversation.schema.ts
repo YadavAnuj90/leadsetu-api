@@ -38,6 +38,9 @@ export interface ChatMessage {
   workflowId?: string;
   attachment?: ChatAttachment;
   ctaButton?: ChatCtaButton;
+  isInternalWhisper?: boolean;
+  mentions?: Array<{ userId?: string; name: string }>;
+  transcript?: string;
   statusUpdatedAt?: string;
   createdAt: string;
 }

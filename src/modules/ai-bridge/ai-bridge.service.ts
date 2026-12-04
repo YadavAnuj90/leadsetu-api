@@ -17,6 +17,11 @@ import { resolveOwnerScopeFilter } from '../auth/identity.util';
 import { SuperAdminService } from '../super-admin/super-admin.service';
 import { resolveEffectiveAiProviderConfig } from '../super-admin/platform-vaults.util';
 import type { FeatureKey } from '../super-admin/schemas/platform-config.schema';
+import {
+  computeTwoBucketAiBalance,
+  normalizeAiControlPolicy,
+  resolveCoinWeightForAiPath,
+} from './ai-coin-policy.util';
 
 export interface AiGatewayResponse<T = Record<string, unknown>> {
   requestId: string;
@@ -161,6 +166,8 @@ export class AiBridgeService {
     tenantId: string,
     userId: string,
     pillarKey: FeatureKey,
+    coinCost = 1,
+    triggerSource: 'manual' | 'auto' = 'manual',
   ): Promise<void> {
     if (tenantId && Types.ObjectId.isValid(tenantId)) {
       await this.superAdminService?.assertFeatureEnabled(tenantId, 'aiScoring');
@@ -170,7 +177,7 @@ export class AiBridgeService {
 
       const tenant = await this.tenantModel
         .findById(tenantId)
-        .select('isPlatformHq plan quotas featureOverrides')
+        .select('isPlatformHq plan quotas featureOverrides aiControlPolicy')
         .lean();
       if (tenant && !tenant.isPlatformHq) {
         if (
@@ -183,14 +190,30 @@ export class AiBridgeService {
           );
         }
 
-        const planDefaultCap =
-          tenant.plan === 'starter' ? 500 : tenant.plan === 'enterprise' ? 50000 : 5000;
-        const maxCalls = tenant.quotas?.maxMonthlyAiCalls ?? planDefaultCap;
-        const usedCalls = tenant.quotas?.aiCallsUsed ?? 0;
-
-        if (maxCalls <= 0 || usedCalls >= maxCalls) {
+        const controlPolicy = normalizeAiControlPolicy(tenant.aiControlPolicy);
+        if (triggerSource === 'manual' && !controlPolicy.manualAiButtonsEnabled) {
           throw new ForbiddenException(
-            `Workspace AI balance is exhausted or removed by Super Admin (${usedCalls}/${maxCalls} AI calls used).`,
+            'Manual AI actions are paused by your Workspace Admin in Billing & AI Control Settings.',
+          );
+        }
+
+        const balance = computeTwoBucketAiBalance({
+          plan: tenant.plan,
+          quotas: tenant.quotas,
+        });
+
+        if (
+          triggerSource === 'auto' &&
+          balance.totalCoinsRemaining - coinCost < controlPolicy.autoPauseReserveCoins
+        ) {
+          throw new ForbiddenException(
+            `Background Auto-AI paused to protect your ${controlPolicy.autoPauseReserveCoins} Coin Reserve.`,
+          );
+        }
+
+        if (balance.totalCoinsRemaining < coinCost) {
+          throw new ForbiddenException(
+            `Insufficient AI Coins (${balance.totalCoinsRemaining} Coins left, needs ${coinCost} Coins). Purchase a Top-Up Pack in Settings -> Billing -> AI Coins.`,
           );
         }
       }
@@ -217,9 +240,9 @@ export class AiBridgeService {
         if (dailyLimit > 0) {
           const todayKey = new Date().toISOString().slice(0, 10);
           const todayUsed = user.aiCallsDayKey === todayKey ? Number(user.aiCallsToday || 0) : 0;
-          if (todayUsed >= dailyLimit) {
+          if (todayUsed + coinCost > dailyLimit) {
             throw new ForbiddenException(
-              `Your daily AI call limit (${dailyLimit}) set by your Workspace Admin is reached.`,
+              `Your daily AI Coin limit (${dailyLimit} Coins) set by your Workspace Admin is reached.`,
             );
           }
         }
@@ -227,15 +250,65 @@ export class AiBridgeService {
     }
   }
 
-  private async incrementTenantAiUsage(tenantId: string, userId: string): Promise<void> {
+  private async incrementTenantAiUsage(
+    tenantId: string,
+    userId: string,
+    coinCost = 1,
+    actionLabel = 'text_draft',
+    detail = '',
+  ): Promise<void> {
     if (tenantId && Types.ObjectId.isValid(tenantId)) {
       try {
-        await this.tenantModel
-          .updateOne(
-            { _id: new Types.ObjectId(tenantId) },
-            { $inc: { 'quotas.aiCallsUsed': 1, 'quotas.aiCostInr': 0.35 } },
-          )
-          .exec();
+        const tenant = await this.tenantModel
+          .findById(tenantId)
+          .select('isPlatformHq plan quotas')
+          .lean();
+        if (tenant && !tenant.isPlatformHq) {
+          const balance = computeTwoBucketAiBalance({
+            plan: tenant.plan,
+            quotas: tenant.quotas,
+          });
+          const takeFromPlan = Math.min(balance.planCoinsRemaining, coinCost);
+          const takeFromWallet = Math.max(0, coinCost - takeFromPlan);
+          const nextWallet = Math.max(0, balance.walletCoinsRemaining - takeFromWallet);
+          const source: 'plan' | 'wallet' = takeFromWallet > 0 ? 'wallet' : 'plan';
+
+          await this.tenantModel
+            .updateOne(
+              { _id: new Types.ObjectId(tenantId) },
+              {
+                $inc: {
+                  ...(takeFromPlan > 0 ? { 'quotas.aiCallsUsed': takeFromPlan } : {}),
+                  'quotas.aiCostInr': Number((coinCost * 0.35).toFixed(2)),
+                },
+                ...(takeFromWallet > 0
+                  ? {
+                      $set: {
+                        'quotas.aiWalletCoins': nextWallet,
+                        'quotas.addonAiCalls': nextWallet,
+                      },
+                    }
+                  : {}),
+                $push: {
+                  'quotas.aiCoinLedger': {
+                    $each: [
+                      {
+                        id: `coin_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                        action: actionLabel,
+                        coins: -coinCost,
+                        source,
+                        detail: detail || actionLabel.replace(/_/g, ' '),
+                        userId,
+                        createdAt: new Date().toISOString(),
+                      },
+                    ],
+                    $slice: -40,
+                  },
+                },
+              },
+            )
+            .exec();
+        }
       } catch {
         // ignore usage metering write errors so primary AI result is returned
       }
@@ -249,7 +322,7 @@ export class AiBridgeService {
           .select('aiCallsDayKey aiCallsToday')
           .lean();
         if (u) {
-          const nextCount = u.aiCallsDayKey === todayKey ? Number(u.aiCallsToday || 0) + 1 : 1;
+          const nextCount = u.aiCallsDayKey === todayKey ? Number(u.aiCallsToday || 0) + coinCost : coinCost;
           await this.userModel
             .updateOne(
               { _id: new Types.ObjectId(userId) },
@@ -267,7 +340,7 @@ export class AiBridgeService {
     path: string,
     payload: Record<string, unknown>,
     timeoutMs = 15000,
-    options?: { skipMetering?: boolean },
+    options?: { skipMetering?: boolean; triggerSource?: 'manual' | 'auto' },
   ): Promise<AiGatewayResponse<T> | null> {
     const tenantId = typeof payload.tenantId === 'string' ? payload.tenantId : '';
     const userId = typeof payload.userId === 'string' ? payload.userId : '';
@@ -275,8 +348,20 @@ export class AiBridgeService {
       payload.mode === 'voice_rfq'
         ? 'aiVoiceQuote'
         : this.resolvePillarFeatureKey(path);
+    const weight = resolveCoinWeightForAiPath(path, payload);
+    const triggerSource: 'manual' | 'auto' =
+      options?.triggerSource === 'auto' || payload.triggerSource === 'auto'
+        ? 'auto'
+        : 'manual';
+
     if (!options?.skipMetering && (tenantId || userId)) {
-      await this.assertTenantAiBalanceAvailable(tenantId, userId, pillarKey);
+      await this.assertTenantAiBalanceAvailable(
+        tenantId,
+        userId,
+        pillarKey,
+        weight.coins,
+        triggerSource,
+      );
     }
 
     const effAi = await resolveEffectiveAiProviderConfig(
@@ -310,7 +395,13 @@ export class AiBridgeService {
         },
       );
       if (!options?.skipMetering && (tenantId || userId)) {
-        await this.incrementTenantAiUsage(tenantId, userId);
+        await this.incrementTenantAiUsage(
+          tenantId,
+          userId,
+          weight.coins,
+          weight.action,
+          `${weight.action.replace(/_/g, ' ')} (${triggerSource})`,
+        );
       }
       return res.data;
     } catch (err) {
@@ -367,6 +458,8 @@ export class AiBridgeService {
     userId: string;
     userRole?: string;
     context: Record<string, unknown>;
+    triggerSource?: 'manual' | 'auto';
+    mode?: string;
   }) {
     return this.postAi<{ proposedToolCall?: Record<string, unknown> }>(
       '/ai/reply-draft',
@@ -374,6 +467,8 @@ export class AiBridgeService {
         ...input,
         task: 'reply_draft',
       },
+      15000,
+      { triggerSource: input.triggerSource || 'manual' },
     );
   }
 
@@ -382,11 +477,17 @@ export class AiBridgeService {
     userId: string;
     userRole?: string;
     context: Record<string, unknown>;
+    triggerSource?: 'manual' | 'auto';
   }) {
-    return this.postAi('/ai/summarize', {
-      ...input,
-      task: 'conversation_summary',
-    });
+    return this.postAi(
+      '/ai/summarize',
+      {
+        ...input,
+        task: 'conversation_summary',
+      },
+      15000,
+      { triggerSource: input.triggerSource || 'manual' },
+    );
   }
 
   async scoreLeadIntent(
@@ -516,6 +617,7 @@ export class AiBridgeService {
     tenantId: string;
     userId: string;
     userRole?: string;
+    triggerSource?: 'manual' | 'auto';
     context: {
       recordingUrl?: string;
       audioDataUrl?: string;
@@ -547,6 +649,7 @@ export class AiBridgeService {
       '/ai/pillars/whatsapp-call-postprocess',
       input as unknown as Record<string, unknown>,
       45000,
+      { triggerSource: input.triggerSource || 'manual' },
     );
   }
 
@@ -658,15 +761,15 @@ export class AiBridgeService {
         .select('plan quotas featureOverrides')
         .lean();
       if (tenant) {
-        const planDefaultCap =
-          tenant.plan === 'starter' ? 500 : tenant.plan === 'enterprise' ? 50000 : 5000;
-        const maxMonthlyAiCalls = tenant.quotas?.maxMonthlyAiCalls ?? planDefaultCap;
-        const aiCallsUsed = tenant.quotas?.aiCallsUsed ?? 0;
+        const balance = computeTwoBucketAiBalance({
+          plan: tenant.plan,
+          quotas: tenant.quotas,
+        });
         workspaceAiBalance = {
-          maxMonthlyAiCalls,
-          aiCallsUsed,
-          aiBalanceRemaining: Math.max(0, maxMonthlyAiCalls - aiCallsUsed),
-          addonAiCalls: tenant.quotas?.addonAiCalls ?? 0,
+          maxMonthlyAiCalls: balance.planCoinsLimit + balance.walletCoinsRemaining,
+          aiCallsUsed: balance.planCoinsUsed,
+          aiBalanceRemaining: balance.totalCoinsRemaining,
+          addonAiCalls: balance.walletCoinsRemaining,
           aiEnabled: tenant.featureOverrides?.['aiScoring'] !== false,
         };
       }

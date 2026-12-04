@@ -513,6 +513,30 @@ export class DealsService {
             notes: doc.notes,
           })
         : null;
+    const rawUpdatedIso = raw.updatedAt
+      ? new Date(raw.updatedAt).toISOString()
+      : raw.createdAt
+        ? new Date(raw.createdAt).toISOString()
+        : new Date().toISOString();
+    const lastActivityAt =
+      (Array.isArray(doc.activities) && doc.activities[0]?.createdAt) ||
+      rawUpdatedIso;
+    const isOpen = !this.isDealWon(doc) && !this.isDealLost(doc);
+    const lastMs = new Date(lastActivityAt).getTime();
+    const staleDays =
+      isOpen && Number.isFinite(lastMs)
+        ? Math.max(0, Math.floor((Date.now() - lastMs) / 86400_000))
+        : 0;
+    const todayIst = new Date(Date.now() + 5.5 * 3600_000)
+      .toISOString()
+      .slice(0, 10);
+    const isPastExpectedClose = Boolean(
+      isOpen &&
+        doc.expectedCloseDate &&
+        doc.expectedCloseDate.slice(0, 10) < todayIst,
+    );
+    const isRotten = Boolean(isOpen && (staleDays >= 5 || isPastExpectedClose));
+
     return {
       id: doc._id.toString(),
       tenantId: doc.tenantId.toString(),
@@ -551,12 +575,14 @@ export class DealsService {
           : fallback?.aiReasons || [],
       aiScoredAt: doc.aiScoredAt || '',
       activities: doc.activities || [],
+      staleDays,
+      isRotten,
+      isPastExpectedClose,
+      lastActivityAt,
       createdAt: raw.createdAt
         ? new Date(raw.createdAt).toISOString()
         : new Date().toISOString(),
-      updatedAt: raw.updatedAt
-        ? new Date(raw.updatedAt).toISOString()
-        : new Date().toISOString(),
+      updatedAt: rawUpdatedIso,
     };
   }
 
@@ -644,10 +670,49 @@ export class DealsService {
         Math.round(((Number(d.value) || 0) * (d.probability || 40)) / 100),
       0,
     );
+    const commitForecast = openDeals
+      .filter((d) => (d.probability || 40) >= 70)
+      .reduce((sum, d) => sum + (Number(d.value) || 0), 0);
     const wonRevenue = wonDeals.reduce(
       (sum, d) => sum + (Number(d.value) || 0),
       0,
     );
+
+    const openDtos = allDeals
+      .filter((d) => !this.isDealWon(d) && !this.isDealLost(d))
+      .map((d) => this.toDto(d, false));
+    const rottenDeals = openDtos.filter((d) => d.isRotten);
+    const rottenCount = rottenDeals.length;
+    const rottenValue = rottenDeals.reduce((sum, d) => sum + (Number(d.value) || 0), 0);
+
+    // 3-Month Expected Cash-Flow Buckets
+    const nowDate = new Date(Date.now() + 5.5 * 3600_000);
+    const monthBuckets = [0, 1, 2].map((offset) => {
+      const dt = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset, 1);
+      const monthKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+      return {
+        monthKey,
+        label,
+        rawValue: 0,
+        weightedValue: 0,
+        dealCount: 0,
+        rottenCount: 0,
+      };
+    });
+
+    for (const d of openDtos) {
+      const targetYm = d.expectedCloseDate?.slice(0, 7) || monthBuckets[0].monthKey;
+      const bucket =
+        monthBuckets.find((b) => b.monthKey === targetYm) ||
+        (targetYm < monthBuckets[0].monthKey ? monthBuckets[0] : monthBuckets[2]);
+      const val = Number(d.value || 0);
+      const wt = Math.round((val * (d.probability || 40)) / 100);
+      bucket.rawValue += val;
+      bucket.weightedValue += wt;
+      bucket.dealCount += 1;
+      if (d.isRotten) bucket.rottenCount += 1;
+    }
 
     return {
       data: docs.map((d) => this.toDto(d, maskPhones)),
@@ -658,6 +723,11 @@ export class DealsService {
         openPipelineValue,
         weightedForecast,
         wonRevenue,
+        rottenCount,
+        rottenValue,
+        commitForecast,
+        bestCaseForecast: openPipelineValue,
+        monthlyForecast: monthBuckets,
       },
     };
   }

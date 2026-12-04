@@ -49,6 +49,10 @@ export class User {
   })
   departmentPreset?: string;
 
+  /** Self-selected onboarding job title / role label (e.g. Company Owner / Founder). */
+  @Prop({ trim: true, default: '' })
+  jobRoleLabel?: string;
+
   /** Granular module:action permission overrides assigned by Admin / Super Admin. */
   @Prop({ type: [String], default: [] })
   permissions?: string[];

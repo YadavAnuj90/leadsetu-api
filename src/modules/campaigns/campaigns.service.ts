@@ -1,7 +1,11 @@
-﻿import {
+﻿import { randomBytes } from 'crypto';
+import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -15,18 +19,50 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { HydratedDocument, Model, Types } from 'mongoose';
 import {
+  CampaignAttachmentDto,
   CampaignSegment,
   CampaignSegmentFiltersDto,
   CampaignStatus,
   CreateCampaignDto,
+  CsvBroadcastRecipientDto,
   PreviewAudienceDto,
   RetargetCampaignDto,
+  SendTestBroadcastDto,
 } from './dto/campaigns.dto';
 import { SuperAdminService } from '../super-admin/super-admin.service';
-import { resolveOwnerScopeFilter } from '../auth/identity.util';
+import {
+  normalizeIndianPhone,
+  resolveOwnerScopeFilter,
+} from '../auth/identity.util';
 import { InboxService, extractLast10Digits } from '../inbox/inbox.service';
+import {
+  evaluateCallingWindow,
+  getTenantBlacklistSet,
+  normalizeCallingSchedule,
+} from '../calls/calling-guardrails.util';
+
+export function isWithinIstBroadcastWindow(date = new Date()): boolean {
+  const istMinutes = (date.getUTCHours() * 60 + date.getUTCMinutes() + 330) % 1440;
+  return istMinutes >= 9 * 60 && istMinutes < 21 * 60;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export type CampaignDocument = HydratedDocument<Campaign>;
+
+export interface ResolvedBroadcastRecipient {
+  recipientId: string;
+  entityType: 'lead' | 'contact';
+  contactName: string;
+  company: string;
+  phone: string;
+  city: string;
+  estimatedValue: number;
+  optedOut: boolean;
+  accountKind: 'business' | 'consumer';
+}
 
 export interface CampaignRecipientEntry {
   recipientId: string;
@@ -91,12 +127,22 @@ export class Campaign {
       'b2b_accounts',
       'b2c_consumers',
       'delivered_customers',
+      'csv_upload',
     ],
   })
   targetSegment!: CampaignSegment;
 
   @Prop({ type: Object, default: {} })
   segmentFilters?: CampaignSegmentFiltersDto;
+
+  @Prop({ type: Array, default: [] })
+  csvRecipients?: CsvBroadcastRecipientDto[];
+
+  @Prop({ type: Boolean, default: false })
+  saveCsvToLeads?: boolean;
+
+  @Prop({ type: Number, default: 0 })
+  savedLeadsCount?: number;
 
   @Prop({ trim: true, default: '' })
   parentCampaignId?: string;
@@ -142,12 +188,46 @@ export class Campaign {
 
   @Prop({ trim: true, default: '' })
   scheduledFor!: string;
+
+  @Prop({ trim: true, default: '' })
+  scheduledAtIso?: string;
+
+  @Prop({ trim: true, default: '' })
+  metaLanguageCode?: string;
+
+  @Prop({ type: [String], default: [] })
+  templateBodyParams?: string[];
+
+  @Prop({ type: Object, default: null })
+  attachment?: CampaignAttachmentDto | null;
+
+  @Prop({ type: Boolean, default: true })
+  enforceQuietHours?: boolean;
+
+  @Prop({ type: Number, default: 24 })
+  frequencyCapHours?: number;
+
+  @Prop({ type: Number, default: 0 })
+  skippedFrequencyCapCount?: number;
+
+  @Prop({ type: Number, default: 0 })
+  processedCount?: number;
+
+  @Prop({ trim: true, default: '' })
+  startedAt?: string;
+
+  @Prop({ trim: true, default: '' })
+  completedAt?: string;
 }
 
 export const CampaignSchema = SchemaFactory.createForClass(Campaign);
 
 @Injectable()
-export class CampaignsService {
+export class CampaignsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(CampaignsService.name);
+  private readonly activeDispatchIds = new Set<string>();
+  private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(
     @InjectModel(Campaign.name)
     private readonly campaignModel: Model<CampaignDocument>,
@@ -156,6 +236,20 @@ export class CampaignsService {
     private readonly inboxService: InboxService,
     @Optional() private readonly superAdminService?: SuperAdminService,
   ) {}
+
+  onModuleInit() {
+    this.schedulerTimer = setInterval(() => {
+      void this.pollScheduledCampaigns();
+    }, 60_000);
+    this.schedulerTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
 
   async verifyAuth(authHeader?: string) {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -274,6 +368,7 @@ export class CampaignsService {
         b2b_accounts: b2bAccounts,
         b2c_consumers: b2cConsumers,
         delivered_customers: deliveredCustomers,
+        csv_upload: 0,
         rawDbCounts: {
           totalLeads,
           hotLeads,
@@ -295,6 +390,7 @@ export class CampaignsService {
         b2b_accounts: 0,
         b2c_consumers: 0,
         delivered_customers: 0,
+        csv_upload: 0,
         rawDbCounts: {
           totalLeads: 0,
           hotLeads: 0,
@@ -314,19 +410,18 @@ export class CampaignsService {
     segment: CampaignSegment,
     ownerScope: Record<string, unknown> = {},
     filters: CampaignSegmentFiltersDto = {},
-  ): Promise<
-    Array<{
-      recipientId: string;
-      entityType: 'lead' | 'contact';
-      contactName: string;
-      company: string;
-      phone: string;
-      city: string;
-      estimatedValue: number;
-      optedOut: boolean;
-      accountKind: 'business' | 'consumer';
-    }>
-  > {
+    csvRows?: CsvBroadcastRecipientDto[],
+  ): Promise<ResolvedBroadcastRecipient[]> {
+    if (segment === 'csv_upload') {
+      const parsed = await this.resolveCsvRecipients(
+        tenantObjectId,
+        csvRows || [],
+        ownerScope,
+        filters,
+      );
+      return parsed.recipients;
+    }
+
     const db = this.campaignModel.db;
     const leadsCol = db.collection('leads');
     const contactsCol = db.collection('contacts');
@@ -446,31 +541,25 @@ export class CampaignsService {
         .toArray();
     }
 
-    const optOutConvs = await convsCol
-      .find(
-        { tenantId: tenantObjectId, whatsappOptOut: true },
-        { projection: { phone: 1 } },
-      )
-      .toArray();
-    const optOutPhones = new Set(
-      optOutConvs
+    const [optOutConvs, blacklistPhones] = await Promise.all([
+      convsCol
+        .find(
+          { tenantId: tenantObjectId, whatsappOptOut: true },
+          { projection: { phone: 1 } },
+        )
+        .toArray(),
+      getTenantBlacklistSet(db, tenantObjectId),
+    ]);
+    const optOutPhones = new Set([
+      ...optOutConvs
         .map((c) => extractLast10Digits(String(c.phone || '')))
         .filter((d) => d.length >= 10),
-    );
+      ...blacklistPhones,
+    ]);
 
     const excludeDnd = filters?.excludeDnd !== false;
     const seenPhones = new Set<string>();
-    const results: Array<{
-      recipientId: string;
-      entityType: 'lead' | 'contact';
-      contactName: string;
-      company: string;
-      phone: string;
-      city: string;
-      estimatedValue: number;
-      optedOut: boolean;
-      accountKind: 'business' | 'consumer';
-    }> = [];
+    const results: ResolvedBroadcastRecipient[] = [];
 
     for (const r of rows) {
       const phone = String(r.phone || '').trim();
@@ -478,12 +567,8 @@ export class CampaignsService {
       if (last10.length < 10 || seenPhones.has(last10)) continue;
       seenPhones.add(last10);
 
-      const tags = Array.isArray(r.tags) ? r.tags : [];
-      const hasDndTag = tags.some((t) =>
-        /^(dnd|opt_out|opted_out|unsubscribed)$/i.test(String(t).trim()),
-      );
-      const isDndLead = Boolean(r.doNotCall);
-      const optedOut = excludeDnd && (hasDndTag || isDndLead || optOutPhones.has(last10));
+      const optedOut =
+        excludeDnd && this.isRecipientDnd(r, last10, optOutPhones);
 
       results.push({
         recipientId: String(r._id),
@@ -500,6 +585,241 @@ export class CampaignsService {
     }
 
     return results;
+  }
+
+  private isRecipientDnd(
+    record: Record<string, unknown> | undefined,
+    last10: string,
+    optOutPhones: Set<string>,
+  ): boolean {
+    if (optOutPhones.has(last10)) return true;
+    if (!record) return false;
+    const tags = Array.isArray(record.tags) ? record.tags : [];
+    const hasDndTag = tags.some((t) =>
+      /^(dnd|opt_out|opted_out|unsubscribed)$/i.test(String(t).trim()),
+    );
+    return hasDndTag || Boolean(record.doNotCall);
+  }
+
+  private async getTenantOptOutPhones(
+    tenantObjectId: Types.ObjectId,
+  ): Promise<Set<string>> {
+    const optOutConvs = await this.campaignModel.db
+      .collection('conversations')
+      .find(
+        { tenantId: tenantObjectId, whatsappOptOut: true },
+        { projection: { phone: 1 } },
+      )
+      .toArray();
+    return new Set(
+      optOutConvs
+        .map((c) => extractLast10Digits(String(c.phone || '')))
+        .filter((d) => d.length >= 10),
+    );
+  }
+
+  private async resolveCsvRecipients(
+    tenantObjectId: Types.ObjectId,
+    rawRows: CsvBroadcastRecipientDto[],
+    ownerScope: Record<string, unknown> = {},
+    filters: CampaignSegmentFiltersDto = {},
+  ): Promise<{
+    recipients: ResolvedBroadcastRecipient[];
+    cleanedRows: CsvBroadcastRecipientDto[];
+    totalRawRows: number;
+    invalidPhoneCount: number;
+    duplicatePhoneCount: number;
+  }> {
+    const slice = Array.isArray(rawRows) ? rawRows.slice(0, 2000) : [];
+    const seenPhones = new Set<string>();
+    const candidateRows: Array<{
+      last10: string;
+      normalizedPhone: string;
+      name: string;
+      company: string;
+      city: string;
+    }> = [];
+    let invalidPhoneCount = 0;
+    let duplicatePhoneCount = 0;
+
+    for (const row of slice) {
+      const normalized = normalizeIndianPhone(String(row?.phone || '').trim());
+      if (!normalized) {
+        invalidPhoneCount += 1;
+        continue;
+      }
+      const last10 = extractLast10Digits(normalized);
+      if (last10.length < 10) {
+        invalidPhoneCount += 1;
+        continue;
+      }
+      if (seenPhones.has(last10)) {
+        duplicatePhoneCount += 1;
+        continue;
+      }
+      seenPhones.add(last10);
+      candidateRows.push({
+        last10,
+        normalizedPhone: normalized,
+        name: String(row?.name || '').trim() || 'Buyer',
+        company: String(row?.company || '').trim(),
+        city: String(row?.city || '').trim(),
+      });
+    }
+
+    if (candidateRows.length === 0) {
+      return {
+        recipients: [],
+        cleanedRows: [],
+        totalRawRows: slice.length,
+        invalidPhoneCount,
+        duplicatePhoneCount,
+      };
+    }
+
+    const db = this.campaignModel.db;
+    const [optOutPhonesRaw, blacklistPhones, existingLeads] = await Promise.all([
+      this.getTenantOptOutPhones(tenantObjectId),
+      getTenantBlacklistSet(db, tenantObjectId),
+      db
+        .collection('leads')
+        .find(
+          {
+            tenantId: tenantObjectId,
+            ...ownerScope,
+            phone: { $exists: true, $ne: '' },
+          },
+          { projection: { _id: 1, phone: 1, normalizedPhone: 1, doNotCall: 1, tags: 1 } },
+        )
+        .toArray(),
+    ]);
+    const optOutPhones = new Set([...optOutPhonesRaw, ...blacklistPhones]);
+
+    const leadByLast10 = new Map<string, Record<string, unknown>>();
+    for (const l of existingLeads) {
+      const l10 = extractLast10Digits(
+        String(l.normalizedPhone || l.phone || ''),
+      );
+      if (l10.length >= 10 && !leadByLast10.has(l10)) {
+        leadByLast10.set(l10, l);
+      }
+    }
+
+    const excludeDnd = filters?.excludeDnd !== false;
+    const recipients: ResolvedBroadcastRecipient[] = [];
+    const cleanedRows: CsvBroadcastRecipientDto[] = [];
+
+    for (const c of candidateRows) {
+      const existingLead = leadByLast10.get(c.last10);
+      const optedOut =
+        excludeDnd && this.isRecipientDnd(existingLead, c.last10, optOutPhones);
+
+      recipients.push({
+        recipientId: existingLead ? String(existingLead._id) : '',
+        entityType: 'lead',
+        contactName: c.name,
+        company: c.company,
+        phone: c.normalizedPhone,
+        city: c.city,
+        estimatedValue: 0,
+        optedOut,
+        accountKind: c.company ? 'business' : 'consumer',
+      });
+      cleanedRows.push({
+        name: c.name,
+        phone: c.normalizedPhone,
+        company: c.company,
+        city: c.city,
+      });
+    }
+
+    return {
+      recipients,
+      cleanedRows,
+      totalRawRows: slice.length,
+      invalidPhoneCount,
+      duplicatePhoneCount,
+    };
+  }
+
+  private async persistCsvRowsAsLeads(
+    auth: { userId: string; tenantId: string; email: string; name?: string },
+    tenantObjectId: Types.ObjectId,
+    ownerScope: Record<string, unknown>,
+    rows: CsvBroadcastRecipientDto[],
+    campaignName: string,
+  ): Promise<number> {
+    if (!rows || rows.length === 0) return 0;
+    const db = this.campaignModel.db;
+    const leadsCol = db.collection('leads');
+    const existingLeads = await leadsCol
+      .find(
+        {
+          tenantId: tenantObjectId,
+          ...ownerScope,
+          phone: { $exists: true, $ne: '' },
+        },
+        { projection: { phone: 1, normalizedPhone: 1 } },
+      )
+      .toArray();
+    const existingPhones = new Set(
+      existingLeads
+        .map((l) =>
+          extractLast10Digits(String(l.normalizedPhone || l.phone || '')),
+        )
+        .filter((d) => d.length >= 10),
+    );
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const authorName = auth.name || auth.email.split('@')[0];
+    const ownerObjectId = new Types.ObjectId(auth.userId);
+    const docsToInsert: Array<Record<string, unknown>> = [];
+
+    for (const r of rows) {
+      const normalized = normalizeIndianPhone(String(r.phone || '').trim());
+      if (!normalized) continue;
+      const last10 = extractLast10Digits(normalized);
+      if (last10.length < 10 || existingPhones.has(last10)) continue;
+      existingPhones.add(last10);
+
+      const company = String(r.company || '').trim();
+      docsToInsert.push({
+        tenantId: tenantObjectId,
+        ownerId: ownerObjectId,
+        name: String(r.name || '').trim() || 'Buyer',
+        company,
+        accountKind: company ? 'business' : 'consumer',
+        phone: normalized,
+        normalizedPhone: normalized,
+        email: '',
+        city: String(r.city || '').trim(),
+        gstin: '',
+        source: 'csv_broadcast',
+        status: 'new',
+        estimatedValue: 0,
+        aiScore: 65,
+        aiLabel: 'Warm',
+        aiInsight: `Imported via WhatsApp Broadcast list "${campaignName}".`,
+        tags: ['csv_broadcast'],
+        notes: `Bulk CSV/Excel broadcast upload (${campaignName})`,
+        activities: [
+          {
+            id: randomBytes(6).toString('hex'),
+            type: 'created',
+            description: `Lead captured from CSV/Excel Broadcast "${campaignName}"`,
+            authorName,
+            createdAt: nowIso,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    if (docsToInsert.length === 0) return 0;
+    const insertRes = await leadsCol.insertMany(docsToInsert, { ordered: false });
+    return insertRes.insertedCount ?? docsToInsert.length;
   }
 
   private recomputeMetricsFromRecipients(recipients: CampaignRecipientEntry[]) {
@@ -529,24 +849,176 @@ export class CampaignsService {
     };
   }
 
+  private async getRecentlyBroadcastPhones(
+    tenantObjectId: Types.ObjectId,
+    hours: number,
+    excludeCampaignId?: string,
+  ): Promise<Set<string>> {
+    const phones = new Set<string>();
+    if (!hours || hours <= 0) return phones;
+
+    const cutoff = new Date(Date.now() - hours * 3600_000);
+    const recentCampaigns = await this.campaignModel
+      .find({
+        tenantId: tenantObjectId,
+        status: { $in: ['completed', 'running'] },
+        updatedAt: { $gte: cutoff },
+      })
+      .select('_id recipients')
+      .lean()
+      .exec();
+
+    for (const c of recentCampaigns) {
+      if (excludeCampaignId && String(c._id) === excludeCampaignId) continue;
+      const list = Array.isArray(c.recipients) ? c.recipients : [];
+      for (const r of list) {
+        if (['sent', 'delivered', 'read', 'replied'].includes(String(r.status || ''))) {
+          const p10 = extractLast10Digits(String(r.phone || ''));
+          if (p10.length >= 10) phones.add(p10);
+        }
+      }
+    }
+    return phones;
+  }
+
+  private async pollScheduledCampaigns() {
+    try {
+      const dueCampaigns = await this.campaignModel
+        .find({
+          status: 'scheduled',
+          scheduledAtIso: { $nin: ['', null] },
+        })
+        .exec();
+
+      const nowMs = Date.now();
+      for (const doc of dueCampaigns) {
+        const dueMs = Date.parse(String(doc.scheduledAtIso || ''));
+        if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+        if (doc.enforceQuietHours !== false && !isWithinIstBroadcastWindow()) {
+          continue;
+        }
+        const cid = doc._id.toString();
+        if (this.activeDispatchIds.has(cid)) continue;
+
+        const owner = Types.ObjectId.isValid(String(doc.ownerId))
+          ? await this.campaignModel.db
+              .collection('users')
+              .findOne(
+                { _id: doc.ownerId },
+                { projection: { email: 1, name: 1 } },
+              )
+          : null;
+
+        const auth = {
+          userId: String(doc.ownerId),
+          tenantId: String(doc.tenantId),
+          email: String(owner?.email || 'system@dialmint.in'),
+          name: String(owner?.name || 'DialMint Scheduler'),
+        };
+        const ownerScope = await resolveOwnerScopeFilter(
+          this.campaignModel.db,
+          auth,
+        );
+        doc.status = 'running';
+        doc.startedAt = new Date().toISOString();
+        await doc.save();
+        this.startBackgroundDispatch(auth, doc._id.toString(), ownerScope);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Scheduled broadcast poll error: ${err instanceof Error ? err.message : 'unknown'}`,
+      );
+    }
+  }
+
+  private startBackgroundDispatch(
+    auth: { userId: string; tenantId: string; email: string; name?: string },
+    campaignId: string,
+    ownerScope: Record<string, unknown>,
+  ) {
+    if (this.activeDispatchIds.has(campaignId)) return;
+    this.activeDispatchIds.add(campaignId);
+    void (async () => {
+      try {
+        const doc = await this.campaignModel.findById(campaignId).exec();
+        if (!doc) return;
+        await this.dispatchCampaignToRecipients(auth, doc, ownerScope, {
+          batchSize: 10,
+          batchDelayMs: 550,
+          persistProgress: true,
+        });
+        await doc.save();
+      } catch (err) {
+        this.logger.error(
+          `Background dispatch failed (${campaignId}): ${
+            err instanceof Error ? err.message : 'unknown'
+          }`,
+        );
+      } finally {
+        this.activeDispatchIds.delete(campaignId);
+      }
+    })();
+  }
+
   private async dispatchCampaignToRecipients(
     auth: { userId: string; tenantId: string; email: string; name?: string },
     doc: CampaignDocument,
     ownerScope: Record<string, unknown>,
+    options?: {
+      batchSize?: number;
+      batchDelayMs?: number;
+      persistProgress?: boolean;
+    },
   ) {
     const tenantObjectId = new Types.ObjectId(auth.tenantId);
+    if (
+      doc.targetSegment === 'csv_upload' &&
+      doc.saveCsvToLeads &&
+      !doc.savedLeadsCount &&
+      Array.isArray(doc.csvRecipients) &&
+      doc.csvRecipients.length > 0
+    ) {
+      doc.savedLeadsCount = await this.persistCsvRowsAsLeads(
+        auth,
+        tenantObjectId,
+        ownerScope,
+        doc.csvRecipients,
+        doc.name,
+      );
+    }
+
     const audience = await this.resolveSegmentRecipients(
       tenantObjectId,
       doc.targetSegment,
       ownerScope,
       doc.segmentFilters || {},
+      doc.csvRecipients,
+    );
+
+    const freqHours =
+      doc.frequencyCapHours ?? doc.segmentFilters?.frequencyCapHours ?? 24;
+    const recentPhones = await this.getRecentlyBroadcastPhones(
+      tenantObjectId,
+      freqHours,
+      doc._id.toString(),
     );
 
     const recipients: CampaignRecipientEntry[] = [];
     const nowIso = new Date().toISOString();
-    const languageCode = doc.language === 'english' ? 'en' : 'hi';
+    const languageCode =
+      doc.metaLanguageCode?.trim() ||
+      (doc.language === 'english' ? 'en' : 'hi');
+    const batchSize = Math.max(1, options?.batchSize ?? 10);
+    const batchDelayMs = Math.max(0, options?.batchDelayMs ?? 120);
+    let skippedFrequencyCapCount = 0;
 
-    for (const r of audience) {
+    if (!doc.startedAt) doc.startedAt = nowIso;
+    doc.audienceCount = audience.length;
+
+    for (let idx = 0; idx < audience.length; idx++) {
+      const r = audience[idx];
+      const p10 = extractLast10Digits(r.phone);
+
       if (r.optedOut) {
         recipients.push({
           recipientId: r.recipientId,
@@ -567,29 +1039,8 @@ export class CampaignsService {
           readAt: '',
           repliedAt: '',
         });
-        continue;
-      }
-
-      const dispatch = await this.inboxService.dispatchAutomatedWhatsApp({
-        tenantId: auth.tenantId,
-        userId: auth.userId,
-        actorName: auth.name || auth.email.split('@')[0],
-        linkedEntityType: r.entityType,
-        linkedEntityId: r.recipientId,
-        contactName: r.contactName,
-        company: r.company,
-        phone: r.phone,
-        city: r.city,
-        estimatedValue: r.estimatedValue,
-        messageBody: doc.messageBody,
-        sendMode: doc.sendMode || 'text',
-        metaTemplateName: doc.templateName,
-        languageCode,
-        campaignId: doc._id.toString(),
-        campaignName: doc.name,
-      });
-
-      if (dispatch.skippedDnd) {
+      } else if (recentPhones.has(p10)) {
+        skippedFrequencyCapCount += 1;
         recipients.push({
           recipientId: r.recipientId,
           entityType: r.entityType,
@@ -599,57 +1050,125 @@ export class CampaignsService {
           status: 'opted_out',
           deliveryProvider: 'skipped_dnd',
           externalMessageId: '',
-          conversationId: dispatch.conversationId || '',
+          conversationId: '',
           messageId: '',
           renderedMessage: '',
-          error: dispatch.reason || 'Opted out (DND)',
+          error: `Frequency Cap: already messaged within last ${freqHours}h`,
           replyPreview: '',
           sentAt: nowIso,
           deliveredAt: '',
           readAt: '',
           repliedAt: '',
         });
-        continue;
+      } else {
+        const dispatch = await this.inboxService.dispatchAutomatedWhatsApp({
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          actorName: auth.name || auth.email.split('@')[0],
+          linkedEntityType: r.entityType,
+          linkedEntityId: r.recipientId,
+          contactName: r.contactName,
+          company: r.company,
+          phone: r.phone,
+          city: r.city,
+          estimatedValue: r.estimatedValue,
+          messageBody: doc.messageBody,
+          sendMode: doc.sendMode || 'text',
+          metaTemplateName: doc.templateName,
+          metaTemplateBodyParams: doc.templateBodyParams,
+          languageCode,
+          attachment: doc.attachment || undefined,
+          campaignId: doc._id.toString(),
+          campaignName: doc.name,
+        });
+
+        if (dispatch.skippedDnd) {
+          recipients.push({
+            recipientId: r.recipientId,
+            entityType: r.entityType,
+            contactName: r.contactName,
+            company: r.company,
+            phone: r.phone,
+            status: 'opted_out',
+            deliveryProvider: 'skipped_dnd',
+            externalMessageId: '',
+            conversationId: dispatch.conversationId || '',
+            messageId: '',
+            renderedMessage: '',
+            error: dispatch.reason || 'Opted out (DND)',
+            replyPreview: '',
+            sentAt: nowIso,
+            deliveredAt: '',
+            readAt: '',
+            repliedAt: '',
+          });
+        } else {
+          const status =
+            dispatch.status === 'failed'
+              ? 'failed'
+              : dispatch.status === 'delivered'
+                ? 'delivered'
+                : 'sent';
+
+          recipients.push({
+            recipientId: r.recipientId,
+            entityType: r.entityType,
+            contactName: r.contactName,
+            company: r.company,
+            phone: r.phone,
+            status,
+            deliveryProvider: dispatch.deliveryProvider || 'crm_local',
+            externalMessageId: dispatch.externalMessageId || '',
+            conversationId: dispatch.conversationId || '',
+            messageId: dispatch.messageId || '',
+            renderedMessage: dispatch.renderedMessage || doc.messageBody,
+            error: dispatch.deliveryError || '',
+            replyPreview: '',
+            sentAt: nowIso,
+            deliveredAt: status === 'delivered' ? nowIso : '',
+            readAt: '',
+            repliedAt: '',
+          });
+        }
       }
 
-      const status =
-        dispatch.status === 'failed'
-          ? 'failed'
-          : dispatch.status === 'delivered'
-            ? 'delivered'
-            : 'sent';
+      const isBatchBoundary =
+        (idx + 1) % batchSize === 0 || idx === audience.length - 1;
+      if (isBatchBoundary) {
+        const metrics = this.recomputeMetricsFromRecipients(recipients);
+        doc.recipients = recipients;
+        doc.processedCount = recipients.length;
+        doc.sentCount = metrics.sentCount;
+        doc.deliveredCount = metrics.deliveredCount;
+        doc.readCount = metrics.readCount;
+        doc.repliedCount = metrics.repliedCount;
+        doc.failedCount = metrics.failedCount;
+        doc.skippedDndCount = metrics.skippedDndCount;
+        doc.skippedFrequencyCapCount = skippedFrequencyCapCount;
+        doc.markModified('recipients');
 
-      recipients.push({
-        recipientId: r.recipientId,
-        entityType: r.entityType,
-        contactName: r.contactName,
-        company: r.company,
-        phone: r.phone,
-        status,
-        deliveryProvider: dispatch.deliveryProvider || 'crm_local',
-        externalMessageId: dispatch.externalMessageId || '',
-        conversationId: dispatch.conversationId || '',
-        messageId: dispatch.messageId || '',
-        renderedMessage: dispatch.renderedMessage || doc.messageBody,
-        error: dispatch.deliveryError || '',
-        replyPreview: '',
-        sentAt: nowIso,
-        deliveredAt: status === 'delivered' ? nowIso : '',
-        readAt: '',
-        repliedAt: '',
-      });
+        if (options?.persistProgress && idx < audience.length - 1) {
+          await doc.save();
+        }
+        if (batchDelayMs > 0 && idx < audience.length - 1) {
+          await sleepMs(batchDelayMs);
+        }
+      }
     }
 
-    const metrics = this.recomputeMetricsFromRecipients(recipients);
+    const finalMetrics = this.recomputeMetricsFromRecipients(recipients);
     doc.recipients = recipients;
-    doc.audienceCount = metrics.audienceCount;
-    doc.sentCount = metrics.sentCount;
-    doc.deliveredCount = metrics.deliveredCount;
-    doc.readCount = metrics.readCount;
-    doc.repliedCount = metrics.repliedCount;
-    doc.failedCount = metrics.failedCount;
-    doc.skippedDndCount = metrics.skippedDndCount;
+    doc.audienceCount = finalMetrics.audienceCount;
+    doc.processedCount = recipients.length;
+    doc.sentCount = finalMetrics.sentCount;
+    doc.deliveredCount = finalMetrics.deliveredCount;
+    doc.readCount = finalMetrics.readCount;
+    doc.repliedCount = finalMetrics.repliedCount;
+    doc.failedCount = finalMetrics.failedCount;
+    doc.skippedDndCount = finalMetrics.skippedDndCount;
+    doc.skippedFrequencyCapCount = skippedFrequencyCapCount;
     doc.status = 'completed';
+    doc.completedAt = new Date().toISOString();
     doc.markModified('recipients');
   }
 
@@ -821,6 +1340,8 @@ export class CampaignsService {
       channel: doc.channel || 'whatsapp_cloud',
       targetSegment: doc.targetSegment || 'all_leads',
       segmentFilters: doc.segmentFilters || {},
+      saveCsvToLeads: Boolean(doc.saveCsvToLeads),
+      savedLeadsCount: doc.savedLeadsCount || 0,
       parentCampaignId: doc.parentCampaignId || '',
       messageBody: doc.messageBody,
       ctaLabel: doc.ctaLabel || 'Get Instant Quote',
@@ -840,6 +1361,18 @@ export class CampaignsService {
       attributedRevenue,
       status: doc.status || 'completed',
       scheduledFor: doc.scheduledFor || '',
+      scheduledAtIso: doc.scheduledAtIso || '',
+      metaLanguageCode: doc.metaLanguageCode || '',
+      templateBodyParams: Array.isArray(doc.templateBodyParams)
+        ? doc.templateBodyParams
+        : [],
+      attachment: doc.attachment || null,
+      enforceQuietHours: doc.enforceQuietHours ?? true,
+      frequencyCapHours: doc.frequencyCapHours ?? 24,
+      skippedFrequencyCapCount: doc.skippedFrequencyCapCount || 0,
+      processedCount: doc.processedCount || 0,
+      startedAt: doc.startedAt || '',
+      completedAt: doc.completedAt || '',
       createdAt: raw.createdAt
         ? new Date(raw.createdAt).toISOString()
         : new Date().toISOString(),
@@ -937,22 +1470,58 @@ export class CampaignsService {
     const tenantObjectId = new Types.ObjectId(auth.tenantId);
     const ownerScope = await resolveOwnerScopeFilter(this.campaignModel.db, auth);
     const segment: CampaignSegment = dto?.targetSegment || 'all_leads';
-    const recipients = await this.resolveSegmentRecipients(
+    let recipients: ResolvedBroadcastRecipient[];
+    let totalRawRows = 0;
+    let invalidPhoneCount = 0;
+    let duplicatePhoneCount = 0;
+
+    if (segment === 'csv_upload') {
+      const csvRes = await this.resolveCsvRecipients(
+        tenantObjectId,
+        dto?.csvRecipients || [],
+        ownerScope,
+        dto?.segmentFilters || {},
+      );
+      recipients = csvRes.recipients;
+      totalRawRows = csvRes.totalRawRows;
+      invalidPhoneCount = csvRes.invalidPhoneCount;
+      duplicatePhoneCount = csvRes.duplicatePhoneCount;
+    } else {
+      recipients = await this.resolveSegmentRecipients(
+        tenantObjectId,
+        segment,
+        ownerScope,
+        dto?.segmentFilters || {},
+      );
+      totalRawRows = recipients.length;
+    }
+
+    const freqHours = dto?.segmentFilters?.frequencyCapHours ?? 24;
+    const recentPhones = await this.getRecentlyBroadcastPhones(
       tenantObjectId,
-      segment,
-      ownerScope,
-      dto?.segmentFilters || {},
+      freqHours,
     );
+
     const active = recipients.filter((r) => !r.optedOut);
     const excluded = recipients.filter((r) => r.optedOut);
+    const willDispatch = active.filter(
+      (r) => !recentPhones.has(extractLast10Digits(r.phone)),
+    );
+    const excludedFrequencyCapCount = active.length - willDispatch.length;
 
     return {
       targetSegment: segment,
+      totalRawRows,
+      invalidPhoneCount,
+      duplicatePhoneCount,
       totalMatched: recipients.length,
-      willDispatchCount: active.length,
+      willDispatchCount: willDispatch.length,
       excludedDndCount: excluded.length,
-      sampleRecipients: active.slice(0, 8).map((r) => ({
-        id: r.recipientId,
+      excludedFrequencyCapCount,
+      estimatedMetaCostInr: Number((willDispatch.length * 0.88).toFixed(2)),
+      isWithinIstBroadcastWindow: isWithinIstBroadcastWindow(),
+      sampleRecipients: willDispatch.slice(0, 8).map((r) => ({
+        id: r.recipientId || r.phone,
         name: r.contactName,
         company: r.company,
         city: r.city,
@@ -1002,10 +1571,67 @@ export class CampaignsService {
     );
 
     const status: CampaignStatus = dto.status || 'completed';
+    const enforceQuietHours = dto.enforceQuietHours !== false;
+    const frequencyCapHours = Math.max(0, Number(dto.frequencyCapHours ?? dto.segmentFilters?.frequencyCapHours ?? 24));
+    const dispatchImmediately = status === 'completed' || status === 'running';
+
+    if (dispatchImmediately && enforceQuietHours && !isWithinIstBroadcastWindow()) {
+      throw new BadRequestException(
+        'IST Quiet Hours Active (9 PM – 9 AM IST). Schedule this broadcast for 9:30 AM IST, or disable Quiet-Hours Guard for urgent utility alerts.',
+      );
+    }
+
+    if (status === 'scheduled' && dto.scheduledAtIso?.trim()) {
+      const dueMs = Date.parse(dto.scheduledAtIso.trim());
+      if (!Number.isFinite(dueMs)) {
+        throw new BadRequestException('Valid scheduled date/time is required.');
+      }
+    }
+
+    let cleanedCsvRows: CsvBroadcastRecipientDto[] = [];
+    let savedLeadsCount = 0;
+    const saveCsvToLeads = Boolean(dto.saveCsvToLeads);
+    if (segment === 'csv_upload') {
+      const csvParsed = await this.resolveCsvRecipients(
+        tenantObjectId,
+        dto.csvRecipients || [],
+        ownerScope,
+        dto.segmentFilters || {},
+      );
+      if (csvParsed.cleanedRows.length === 0) {
+        throw new BadRequestException(
+          'No valid 10-digit Indian WhatsApp mobile numbers found in the uploaded CSV/Excel file.',
+        );
+      }
+      cleanedCsvRows = csvParsed.cleanedRows;
+      if (saveCsvToLeads) {
+        savedLeadsCount = await this.persistCsvRowsAsLeads(
+          auth,
+          tenantObjectId,
+          ownerScope,
+          cleanedCsvRows,
+          dto.name.trim(),
+        );
+      }
+    }
+
     const previewAudience =
-      dto.audienceCount && Number(dto.audienceCount) > 0
-        ? Number(dto.audienceCount)
-        : segmentCounts[segment] || 0;
+      segment === 'csv_upload'
+        ? cleanedCsvRows.length
+        : dto.audienceCount && Number(dto.audienceCount) > 0
+          ? Number(dto.audienceCount)
+          : segmentCounts[segment] || 0;
+
+    const resolvedAudience = dispatchImmediately
+      ? await this.resolveSegmentRecipients(
+          tenantObjectId,
+          segment,
+          ownerScope,
+          dto.segmentFilters || {},
+          cleanedCsvRows,
+        )
+      : [];
+    const useAsyncQueue = dispatchImmediately && resolvedAudience.length > 15;
 
     const doc = await this.campaignModel.create({
       tenantId: tenantObjectId,
@@ -1015,27 +1641,51 @@ export class CampaignsService {
         dto.templateName?.trim() || 'b2b_catalogue_hinglish_v2',
       sendMode: dto.sendMode || 'text',
       language: dto.language || 'hinglish',
+      metaLanguageCode: dto.metaLanguageCode?.trim() || '',
+      templateBodyParams: Array.isArray(dto.templateBodyParams)
+        ? dto.templateBodyParams.map((p) => String(p ?? ''))
+        : [],
+      attachment: dto.attachment?.url?.trim() ? dto.attachment : null,
       channel: dto.channel || 'whatsapp_cloud',
       targetSegment: segment,
-      segmentFilters: dto.segmentFilters || {},
+      segmentFilters: {
+        ...(dto.segmentFilters || {}),
+        frequencyCapHours,
+      },
+      csvRecipients: cleanedCsvRows,
+      saveCsvToLeads,
+      savedLeadsCount,
       parentCampaignId: dto.parentCampaignId?.trim() || '',
       messageBody: dto.messageBody.trim(),
       ctaLabel: dto.ctaLabel?.trim() || 'Get Instant Quote',
-      audienceCount: previewAudience,
+      audienceCount:
+        resolvedAudience.length > 0 ? resolvedAudience.length : previewAudience,
       sentCount: 0,
       deliveredCount: 0,
       readCount: 0,
       repliedCount: 0,
       failedCount: 0,
       skippedDndCount: 0,
+      skippedFrequencyCapCount: 0,
+      processedCount: 0,
+      enforceQuietHours,
+      frequencyCapHours,
       recipients: [],
       attributedRevenue: Number(dto.attributedRevenue || 0),
-      status,
+      status: useAsyncQueue ? 'running' : status,
       scheduledFor: dto.scheduledFor?.trim() || '',
+      scheduledAtIso: dto.scheduledAtIso?.trim() || '',
+      startedAt: useAsyncQueue ? new Date().toISOString() : '',
+      completedAt: '',
     });
 
-    if (status === 'completed' || status === 'running') {
-      await this.dispatchCampaignToRecipients(auth, doc, ownerScope);
+    if (useAsyncQueue) {
+      this.startBackgroundDispatch(auth, doc._id.toString(), ownerScope);
+    } else if (dispatchImmediately) {
+      await this.dispatchCampaignToRecipients(auth, doc, ownerScope, {
+        batchSize: 10,
+        batchDelayMs: 80,
+      });
       await doc.save();
     }
 
@@ -1049,18 +1699,200 @@ export class CampaignsService {
     if (!Types.ObjectId.isValid(id)) {
       throw new NotFoundException('Campaign not found.');
     }
+    const tenantObjectId = new Types.ObjectId(auth.tenantId);
     const ownerScope = await resolveOwnerScopeFilter(this.campaignModel.db, auth);
     const doc = await this.campaignModel
       .findOne({
         _id: new Types.ObjectId(id),
-        tenantId: new Types.ObjectId(auth.tenantId),
+        tenantId: tenantObjectId,
         ...ownerScope,
       })
       .exec();
     if (!doc) throw new NotFoundException('Campaign not found.');
 
-    await this.dispatchCampaignToRecipients(auth, doc, ownerScope);
+    const tenantScheduleDoc = await this.campaignModel.db
+      .collection('tenants')
+      .findOne({ _id: tenantObjectId }, { projection: { callingSchedule: 1 } });
+    const scheduleCfg = normalizeCallingSchedule(
+      tenantScheduleDoc?.callingSchedule as Record<string, unknown> | undefined,
+    );
+    if (scheduleCfg.enabled && scheduleCfg.applyToCampaigns) {
+      const scheduleEval = evaluateCallingWindow(scheduleCfg);
+      if (!scheduleEval.allowed) {
+        throw new BadRequestException(scheduleEval.reason);
+      }
+    }
+
+    if (doc.enforceQuietHours !== false && !isWithinIstBroadcastWindow()) {
+      throw new BadRequestException(
+        'IST Quiet Hours Active (9 PM – 9 AM IST). Schedule this broadcast for 9:30 AM IST, or disable Quiet-Hours Guard.',
+      );
+    }
+
+    const audience = await this.resolveSegmentRecipients(
+      tenantObjectId,
+      doc.targetSegment,
+      ownerScope,
+      doc.segmentFilters || {},
+      doc.csvRecipients,
+    );
+
+    if (audience.length > 15) {
+      doc.status = 'running';
+      doc.audienceCount = audience.length;
+      doc.processedCount = 0;
+      doc.startedAt = new Date().toISOString();
+      await doc.save();
+      this.startBackgroundDispatch(auth, doc._id.toString(), ownerScope);
+      return this.toDto(doc);
+    }
+
+    await this.dispatchCampaignToRecipients(auth, doc, ownerScope, {
+      batchSize: 10,
+      batchDelayMs: 80,
+    });
     await doc.save();
+    return this.toDto(doc);
+  }
+
+  async sendTestBroadcast(
+    auth: { userId: string; tenantId: string; email: string; name?: string },
+    dto: SendTestBroadcastDto,
+  ) {
+    const cleanPhone = String(dto?.phone || '').trim();
+    const last10 = extractLast10Digits(cleanPhone);
+    if (last10.length < 10) {
+      throw new BadRequestException(
+        'Enter a valid 10-digit WhatsApp mobile number for test preview.',
+      );
+    }
+    if (!dto?.messageBody?.trim()) {
+      throw new BadRequestException('Message body is required.');
+    }
+
+    const res = await this.inboxService.dispatchAutomatedWhatsApp({
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      actorName: auth.name || auth.email.split('@')[0],
+      linkedEntityType: 'lead',
+      linkedEntityId: '',
+      contactName: auth.name || 'Test Buyer',
+      company: 'DialMint Test Preview',
+      phone: cleanPhone,
+      city: 'New Delhi',
+      estimatedValue: 0,
+      messageBody: dto.messageBody.trim(),
+      sendMode: dto.sendMode || 'text',
+      metaTemplateName: dto.templateName?.trim(),
+      metaTemplateBodyParams: dto.templateBodyParams,
+      languageCode: dto.languageCode?.trim() || 'en',
+      attachment: dto.attachment?.url?.trim() ? dto.attachment : undefined,
+      campaignName: 'Broadcast Test Preview',
+    });
+
+    return {
+      ok: !res.skippedDnd && res.status !== 'failed',
+      status: res.status || (res.skippedDnd ? 'opted_out' : 'sent'),
+      deliveryProvider: res.deliveryProvider || 'crm_local',
+      deliveryError:
+        res.deliveryError ||
+        (res.skippedDnd ? res.reason || 'Test number is opted out (DND).' : ''),
+      renderedMessage: res.renderedMessage || dto.messageBody,
+    };
+  }
+
+  async retryFailedRecipients(
+    auth: { userId: string; tenantId: string; email: string; name?: string },
+    id: string,
+  ) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException('Campaign not found.');
+    }
+    const tenantObjectId = new Types.ObjectId(auth.tenantId);
+    const ownerScope = await resolveOwnerScopeFilter(this.campaignModel.db, auth);
+    const doc = await this.campaignModel
+      .findOne({
+        _id: new Types.ObjectId(id),
+        tenantId: tenantObjectId,
+        ...ownerScope,
+      })
+      .exec();
+    if (!doc) throw new NotFoundException('Campaign not found.');
+
+    const list = [...(doc.recipients || [])];
+    const failedIndices = list
+      .map((r, idx) => (r.status === 'failed' ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (failedIndices.length === 0) {
+      throw new BadRequestException(
+        'No failed recipients to retry in this campaign.',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const languageCode =
+      doc.metaLanguageCode?.trim() ||
+      (doc.language === 'english' ? 'en' : 'hi');
+
+    for (const idx of failedIndices) {
+      const rec = list[idx];
+      const dispatch = await this.inboxService.dispatchAutomatedWhatsApp({
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        actorName: auth.name || auth.email.split('@')[0],
+        linkedEntityType: rec.entityType || 'lead',
+        linkedEntityId: rec.recipientId || '',
+        contactName: rec.contactName || 'Buyer',
+        company: rec.company || '',
+        phone: rec.phone,
+        messageBody: doc.messageBody,
+        sendMode: doc.sendMode || 'text',
+        metaTemplateName: doc.templateName,
+        metaTemplateBodyParams: doc.templateBodyParams,
+        languageCode,
+        attachment: doc.attachment || undefined,
+        campaignId: doc._id.toString(),
+        campaignName: doc.name,
+      });
+
+      const nextStatus = dispatch.skippedDnd
+        ? 'opted_out'
+        : dispatch.status === 'failed'
+          ? 'failed'
+          : dispatch.status === 'delivered'
+            ? 'delivered'
+            : 'sent';
+
+      list[idx] = {
+        ...rec,
+        status: nextStatus,
+        deliveryProvider: dispatch.skippedDnd
+          ? 'skipped_dnd'
+          : dispatch.deliveryProvider || 'crm_local',
+        externalMessageId: dispatch.externalMessageId || rec.externalMessageId || '',
+        conversationId: dispatch.conversationId || rec.conversationId || '',
+        messageId: dispatch.messageId || rec.messageId || '',
+        error: dispatch.skippedDnd
+          ? dispatch.reason || 'Buyer opted out (DND)'
+          : dispatch.deliveryError || '',
+        sentAt: nowIso,
+        deliveredAt: nextStatus === 'delivered' ? nowIso : rec.deliveredAt || '',
+      };
+      await sleepMs(100);
+    }
+
+    const metrics = this.recomputeMetricsFromRecipients(list);
+    doc.recipients = list;
+    doc.sentCount = metrics.sentCount;
+    doc.deliveredCount = metrics.deliveredCount;
+    doc.readCount = metrics.readCount;
+    doc.repliedCount = metrics.repliedCount;
+    doc.failedCount = metrics.failedCount;
+    doc.skippedDndCount = metrics.skippedDndCount;
+    doc.markModified('recipients');
+    await doc.save();
+
     return this.toDto(doc);
   }
 

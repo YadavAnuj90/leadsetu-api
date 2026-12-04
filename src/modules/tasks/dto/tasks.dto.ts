@@ -61,6 +61,37 @@ export class CreateTaskDto {
     example: '+91 98112 45678',
   })
   relatedPhone?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional linked Lead ID for 1-click 360° navigation',
+  })
+  leadId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional linked Deal ID for 1-click Kanban navigation',
+  })
+  dealId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional auto-recurrence cadence when task is completed',
+    enum: ['none', 'daily', 'weekly', 'monthly'],
+    default: 'none',
+  })
+  recurrence?: 'none' | 'daily' | 'weekly' | 'monthly';
 }
 
 export class UpdateTaskDto extends CreateTaskDto {}
+
+export class CompleteAndNextTaskDto {
+  @ApiPropertyOptional({ description: 'Optional next follow-up task title' })
+  nextTitle?: string;
+
+  @ApiPropertyOptional({ description: 'Days from today for the next follow-up', default: 2 })
+  nextDueDays?: number;
+
+  @ApiPropertyOptional({ enum: ['call', 'whatsapp', 'meeting', 'quote', 'followup'] })
+  nextCategory?: 'call' | 'whatsapp' | 'meeting' | 'quote' | 'followup';
+
+  @ApiPropertyOptional({ description: 'Optional outcome note logged on linked lead' })
+  outcomeNote?: string;
+}
